@@ -1,0 +1,212 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{{titre}}</title>
+<meta name="description" content="Créez l’annuaire privé de votre groupe : chacun ajoute ses numéros et ses e-mails.">
+<meta name="robots" content="noindex, nofollow">
+<meta name="theme-color" content="#e6dfd6">
+<link rel="icon" type="image/svg+xml" href="/icone.svg?v={{v}}">
+<script>{{theme}}</script>
+<link rel="preload" href="/police.woff2?v={{v}}" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/style.css?v={{v}}">
+<script src="/app.js?v={{v}}" defer></script>
+</head>
+<body data-page="{{page}}">
+<script type="application/json" id="depart">{{depart}}</script>
+<svg class="jeu" aria-hidden="true">
+  <symbol id="i-tel" viewBox="0 0 24 24"><path d="M5 4h4l2 5-2.5 1.5a11 11 0 0 0 5 5L15 13l5 2v4a2 2 0 0 1-2 2A16 16 0 0 1 3 6a2 2 0 0 1 2-2"/></symbol>
+  <symbol id="i-wa" viewBox="0 0 24 24"><path d="M4 20l1.3-4A8.5 8.5 0 1 1 8.3 19z"/><path d="M9 8.7c0 3.5 2.8 6.3 6.3 6.3l.7-1.6-2-1-1 .9a5 5 0 0 1-2.3-2.3l.9-1-1-2z"/></symbol>
+  <symbol id="i-mail" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 6 9-6"/></symbol>
+  <symbol id="i-copier" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></symbol>
+  <symbol id="i-crayon" viewBox="0 0 24 24"><path d="M16 4l4 4L9 19l-5 1 1-5z"/><path d="m14 6 4 4"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-ok" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5"/></symbol>
+  <symbol id="i-oeil" viewBox="0 0 24 24"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></symbol>
+  <symbol id="i-oeil-non" viewBox="0 0 24 24"><path d="M3 3l18 18M10.6 5.1A9.8 9.8 0 0 1 12 5c6.5 0 10 7 10 7a17 17 0 0 1-3 3.9M6.5 6.6A16.5 16.5 0 0 0 2 12s3.5 7 10 7a9.7 9.7 0 0 0 4.5-1.1"/></symbol>
+  <symbol id="i-telecharger" viewBox="0 0 24 24"><path d="M12 4v11M7 10.5l5 5 5-5M5 20h14"/></symbol>
+  <symbol id="i-fleche" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></symbol>
+  <symbol id="i-lune" viewBox="0 0 24 24"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5Z"/></symbol>
+  <symbol id="i-soleil" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></symbol>
+</svg>
+<main>
+<section class="tete">
+  <header class="outils-zone">
+    <button class="bouton" id="menu" type="button" aria-expanded="false" aria-controls="outils">Menu</button>
+    <div class="outils" id="outils">
+      <a class="bouton" id="vers-accueil" href="/" hidden>Tous mes groupes</a>
+      <button class="bouton" id="gerer" type="button" aria-haspopup="dialog" hidden>Gérer le groupe</button>
+      <button class="bouton" id="theme" type="button"><svg aria-hidden="true"><use id="theme-icone" href="#i-lune"/></svg><span id="theme-texte">Mode sombre</span></button>
+      <button class="bouton" id="quitter" type="button" hidden>Se déconnecter</button>
+    </div>
+  </header>
+  <div class="tete-in ferme">
+    <div class="titre">
+      <h1 id="titre">{{titre}}</h1>
+      <p class="chapo" id="chapo">{{chapo}}</p>
+      <div class="ronde" id="ronde" aria-hidden="true"{{h_accueil}}><i>AN</i><i>RS</i><i>TV</i><i>HB</i><i>ZF</i><i>MA</i><b></b></div>
+    </div>
+    <div class="cote">
+      <p class="carte patience" id="patience"{{h_patience}}>Ouverture…</p>
+
+      <form class="carte" id="connexion" novalidate{{h_connexion}}>
+        <h2>Se connecter à un groupe</h2>
+        <div class="champs une">
+          <div class="champ"><label for="co-groupe">Groupe</label><div class="valeur"><div class="saisie"><input type="text" id="co-groupe" data-cle="groupe" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="60" aria-describedby="co-groupe-e"></div><p class="erreur" id="co-groupe-e"></p></div></div>
+          <div class="champ"><label for="co-mdp">Mot de passe</label><div class="valeur"><div class="saisie"><input type="password" id="co-mdp" data-cle="motdepasse" autocomplete="current-password" autocapitalize="none" spellcheck="false" maxlength="60" aria-describedby="co-mdp-e"><button class="bouton" type="button" id="co-voir"><svg aria-hidden="true"><use href="#i-oeil"/></svg>Afficher</button></div><p class="erreur" id="co-mdp-e"></p></div></div>
+        </div>
+        <p class="erreur" data-general role="alert"></p>
+        <button class="principal" type="submit">Se connecter</button>
+      </form>
+
+      <form class="carte" id="connexion-site" novalidate hidden>
+        <h2>Administration du site</h2>
+        <div class="champs une"></div>
+        <p class="erreur" data-general role="alert"></p>
+        <button class="principal" type="submit">Se connecter</button>
+      </form>
+
+      <section class="carte" id="bilan" aria-labelledby="bi-titre" hidden>
+        <h2 id="bi-titre"></h2>
+        <p id="bi-detail"></p>
+        <div class="actions"><a class="bouton" href="/api/admin/export.csv" download><svg aria-hidden="true"><use href="#i-telecharger"/></svg>Tout télécharger (CSV)</a><button class="bouton" id="bi-mdp" type="button" aria-haspopup="dialog">Changer mon mot de passe</button></div>
+      </section>
+
+      <section class="carte" id="invite" aria-labelledby="iv-titre" hidden>
+        <h2 id="iv-titre">Ajoutez-vous à la liste</h2>
+        <p id="iv-texte">Nom, numéros et e-mails&nbsp;: cela prend une minute.</p>
+        <div class="actions"><button class="principal" id="ajouter" type="button" aria-haspopup="dialog"><svg aria-hidden="true"><use href="#i-plus"/></svg>Ajouter ma fiche</button><button class="lien" id="deja" type="button" aria-haspopup="dialog">J’ai déjà une fiche</button></div>
+      </section>
+
+      <section class="carte" id="mafiche" aria-labelledby="mf-nom" hidden>
+        <p class="etiquette"><svg aria-hidden="true"><use href="#i-ok"/></svg>Vous êtes dans la liste</p>
+        <h2 id="mf-nom"></h2>
+        <p id="mf-detail"></p>
+        <div class="actions"><button class="bouton" id="mf-modifier" type="button" aria-haspopup="dialog"><svg aria-hidden="true"><use href="#i-crayon"/></svg>Modifier ma fiche</button><button class="lien" id="mf-code" type="button" aria-haspopup="dialog">Changer mon code personnel</button></div>
+      </section>
+    </div>
+    <label class="recherche" id="zone-recherche" hidden>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg>
+      <input type="search" id="recherche" placeholder="Chercher un nom ou un numéro" autocomplete="off" aria-label="Chercher un nom ou un numéro">
+    </label>
+  </div>
+</section>
+
+<section class="corps accueil" id="accueil"{{h_accueil}}>
+  <section id="mes-groupes" aria-labelledby="mg-titre" hidden>
+    <h2 id="mg-titre">Mes groupes</h2>
+    <ul class="groupes" id="mg-liste"></ul>
+  </section>
+  <section class="creer" aria-labelledby="cr-titre">
+    <div>
+      <h2 id="cr-titre">Créer l’annuaire de votre groupe</h2>
+      <p>Classe, équipe, association, famille&nbsp;: tout le monde peut créer un groupe.</p>
+      <button class="second" id="creer" type="button" aria-haspopup="dialog"><svg aria-hidden="true"><use href="#i-plus"/></svg>Créer un groupe</button>
+    </div>
+    <ol>
+      <li>Donnez un nom et un mot de passe au groupe.</li>
+      <li>Envoyez l’invitation à vos membres.</li>
+      <li>Chacun ajoute sa fiche&nbsp;: nom, numéros, e-mails.</li>
+    </ol>
+  </section>
+</section>
+
+<section class="corps" id="admin" aria-labelledby="ad-titre" hidden>
+  <h2 id="ad-titre" aria-live="polite">Groupes</h2>
+  <ul class="groupes gestionnaire" id="ad-liste"></ul>
+  <p class="vide" id="ad-vide" hidden></p>
+</section>
+
+<section class="corps" id="corps" aria-labelledby="compte" hidden>
+  <div class="corps-tete"><h2 id="compte" aria-live="polite">Contacts</h2><div class="actions"><button class="bouton" id="inviter" type="button" aria-haspopup="dialog"><svg aria-hidden="true"><use href="#i-plus"/></svg>Inviter</button><a class="bouton" id="exporter" download><svg aria-hidden="true"><use href="#i-telecharger"/></svg>Télécharger la liste (CSV)</a></div></div>
+  <table class="liste" role="table" aria-labelledby="compte">
+    <thead role="rowgroup"><tr role="row"><th role="columnheader" scope="col">Nom</th><th role="columnheader" scope="col">Téléphone</th><th role="columnheader" scope="col">E-mail</th></tr></thead>
+    <tbody role="rowgroup" id="liste"></tbody>
+  </table>
+  <div class="vide" id="vide" hidden><p id="vide-texte"></p><button class="bouton" id="vide-effacer" type="button">Effacer la recherche</button></div>
+</section>
+</main>
+<footer class="pied"><p id="pied">Chaque annuaire est privé&nbsp;: seuls les membres du groupe et l’administrateur du site le voient.</p></footer>
+<div class="annonce" id="annonce" role="status" aria-live="polite"></div>
+
+<!-- Formulaires en étapes, remplis par app.js -->
+<dialog class="fenetre feuille" id="inscription" aria-labelledby="inscription-titre"></dialog>
+<dialog class="fenetre feuille" id="creation" aria-labelledby="creation-titre"></dialog>
+
+<dialog class="fenetre feuille" id="edition" aria-labelledby="ed-titre">
+  <form id="ed-form" novalidate>
+    <div class="fenetre-tete"><h2 id="ed-titre">Modifier ma fiche</h2><button type="button" class="bouton" data-fermer>Fermer</button></div>
+    <div class="champs"></div>
+    <div class="signature" id="ed-signature"></div>
+    <p class="erreur" data-general role="alert"></p>
+    <div class="actions bas"><button class="principal" type="submit">Enregistrer</button></div>
+    <div class="autres"><button class="lien" type="button" id="ed-oubli">Code personnel oublié&nbsp;: en créer un nouveau</button><button class="lien danger" type="button" id="ed-supprimer">Supprimer ma fiche</button></div>
+  </form>
+</dialog>
+
+<dialog class="fenetre" id="retrouver" aria-labelledby="re-titre">
+  <form id="re-form" novalidate>
+    <div class="fenetre-tete"><h2 id="re-titre">J’ai déjà une fiche</h2><button type="button" class="bouton" data-fermer>Fermer</button></div>
+    <p class="consigne">Votre fiche de ce groupe s’ouvre sur cet appareil. Si vous l’avez créée dans un autre groupe, elle est copiée ici&nbsp;: rien à réécrire.</p>
+    <div class="champs une"></div>
+    <p class="erreur" data-general role="alert"></p>
+    <div class="actions bas"><button class="principal" type="submit">Utiliser ma fiche</button></div>
+  </form>
+</dialog>
+
+<dialog class="fenetre petite" id="code-perso" aria-labelledby="cp-titre">
+  <form id="cp-form" novalidate>
+    <div class="fenetre-tete"><h2 id="cp-titre">Changer mon code personnel</h2><button type="button" class="bouton" data-fermer>Fermer</button></div>
+    <div class="champs une"></div>
+    <p class="erreur" data-general role="alert"></p>
+    <div class="actions bas"><button class="principal" type="submit">Enregistrer</button></div>
+  </form>
+</dialog>
+
+<dialog class="fenetre petite" id="invitation" aria-labelledby="in-titre">
+  <div class="fenetre-tete"><h2 id="in-titre">Inviter dans le groupe</h2><button type="button" class="bouton" data-fermer>Fermer</button></div>
+  <p>Le lien fait entrer directement, sans mot de passe. Envoyez-le seulement à des personnes du groupe.</p>
+  <div class="actions bas"><button class="principal" type="button" id="ge-inviter"><svg aria-hidden="true"><use href="#i-copier"/></svg>Copier l’invitation</button><a class="bouton" id="ge-wa" target="_blank" rel="noopener noreferrer"><svg aria-hidden="true"><use href="#i-wa"/></svg>Envoyer sur WhatsApp</a></div>
+</dialog>
+
+<dialog class="fenetre petite" id="activer" aria-labelledby="ac-titre">
+  <form id="ac-form" novalidate>
+    <div class="fenetre-tete"><h2 id="ac-titre">Gérer le groupe</h2><button type="button" class="bouton" data-fermer>Fermer</button></div>
+    <p class="consigne">Vous êtes gestionnaire. Confirmez avec votre code personnel.</p>
+    <div class="champs une"></div>
+    <p class="erreur" data-general role="alert"></p>
+    <div class="actions bas"><button class="principal" type="submit">Continuer</button></div>
+  </form>
+</dialog>
+
+<dialog class="fenetre feuille" id="gestion" aria-labelledby="ge-titre">
+  <div class="fenetre-tete"><h2 id="ge-titre">Gérer le groupe</h2><button type="button" class="bouton" data-fermer>Fermer</button></div>
+  <section><h3>Modifier ou effacer une fiche</h3><p>Fermez cette fenêtre, puis choisissez «&nbsp;Modifier&nbsp;» à côté de la personne.</p></section>
+  <section><h3>Gestionnaires</h3><p>Ils peuvent modifier toutes les fiches, changer le mot de passe du groupe et nommer d’autres gestionnaires.</p>
+    <ul class="nommes" id="ge-nommes"></ul>
+    <form id="ge-nommer" novalidate><div class="champ"><label for="ge-qui">Ajouter un gestionnaire</label><div class="saisie"><select id="ge-qui"></select><button class="bouton" type="submit">Ajouter</button></div></div></form></section>
+  <details><summary>Changer le nom ou le mot de passe du groupe</summary>
+    <form id="ge-reglages" novalidate><div class="champs une"></div><p class="erreur" data-general role="alert"></p><div class="actions"><button class="bouton" type="submit">Enregistrer</button></div></form></details>
+  <details id="ge-moi"><summary>Changer mon mot de passe de gestionnaire</summary>
+    <form id="ge-motdepasse" novalidate><div class="champs une"></div><p class="erreur" data-general role="alert"></p><div class="actions"><button class="bouton" type="submit">Changer</button></div></form></details>
+  <details id="ge-fin"><summary>Supprimer le groupe</summary>
+    <form id="ge-supprimer" novalidate><p>Toutes les fiches seront effacées, sans retour possible.</p><div class="champs une"></div><p class="erreur" data-general role="alert"></p><div class="actions"><button class="bouton danger" type="submit">Supprimer le groupe</button></div></form></details>
+</dialog>
+
+<dialog class="fenetre petite" id="motdepasse-site" aria-labelledby="ms-titre">
+  <form id="ms-form" novalidate>
+    <div class="fenetre-tete"><h2 id="ms-titre">Changer mon mot de passe</h2><button type="button" class="bouton" data-fermer>Fermer</button></div>
+    <div class="champs une"></div>
+    <p class="erreur" data-general role="alert"></p>
+    <div class="actions bas"><button class="principal" type="submit">Enregistrer</button></div>
+  </form>
+</dialog>
+
+<dialog class="fenetre petite" id="question" aria-labelledby="qu-texte">
+  <h2 id="qu-texte"></h2><p id="qu-detail"></p>
+  <div class="actions bas"><button class="principal" type="button" id="qu-oui"></button><button class="bouton" type="button" data-fermer>Annuler</button></div>
+</dialog>
+<noscript><p class="corps">Activez JavaScript pour ouvrir l’annuaire.</p></noscript>
+</body>
+</html>

@@ -1,0 +1,50 @@
+# Contacts du groupe (https://duel.enset.work) — 2026-12-28
+[Unit]
+Description=Annuaires de groupe (duel.enset.work)
+After=network.target
+
+[Service]
+User=annuaire-groupe
+Group=annuaire-groupe
+ExecStart=/opt/node/bin/node /opt/annuaire-groupe/serveur.js
+Environment=PORT=80
+StateDirectory=annuaire-groupe
+StateDirectoryMode=0700
+UMask=0077
+Restart=always
+RestartSec=3
+# écoute seulement sur la machine elle-même (port 80), le tunnel Cloudflare s'y connecte
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+IPAddressDeny=any
+IPAddressAllow=localhost
+RestrictSUIDSGID=yes
+LockPersonality=yes
+ProtectProc=invisible
+ProcSubset=pid
+ProtectClock=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RemoveIPC=yes
+DevicePolicy=closed
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM
+MemoryMax=200M
+CPUQuota=90%
+TasksMax=40
+
+[Install]
+WantedBy=multi-user.target

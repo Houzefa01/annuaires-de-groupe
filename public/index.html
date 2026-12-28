@@ -70,7 +70,7 @@
       <section class="carte" id="bilan" aria-labelledby="bi-titre" hidden>
         <h2 id="bi-titre"></h2>
         <p id="bi-detail"></p>
-        <div class="actions"><a class="bouton" href="/api/admin/export.csv" download><svg aria-hidden="true"><use href="#i-telecharger"/></svg>Tout télécharger (CSV)</a><button class="bouton" id="bi-mdp" type="button" aria-haspopup="dialog">Changer mon mot de passe</button></div>
+        <div class="actions"><a class="bouton" href="/api/admin/export.csv" download><svg aria-hidden="true"><use href="#i-telecharger"/></svg>Tout télécharger (CSV)</a><button class="bouton" id="bi-mdp" type="button" aria-haspopup="dialog">Administrateurs</button></div>
       </section>
 
       <section class="carte" id="invite" aria-labelledby="iv-titre" hidden>
@@ -194,13 +194,13 @@
     <form id="ge-supprimer" novalidate><p>Toutes les fiches seront effacées, sans retour possible.</p><div class="champs une"></div><p class="erreur" data-general role="alert"></p><div class="actions"><button class="bouton danger" type="submit">Supprimer le groupe</button></div></form></details>
 </dialog>
 
-<dialog class="fenetre petite" id="motdepasse-site" aria-labelledby="ms-titre">
-  <form id="ms-form" novalidate>
-    <div class="fenetre-tete"><h2 id="ms-titre">Changer mon mot de passe</h2><button type="button" class="bouton" data-fermer>Fermer</button></div>
-    <div class="champs une"></div>
-    <p class="erreur" data-general role="alert"></p>
-    <div class="actions bas"><button class="principal" type="submit">Enregistrer</button></div>
-  </form>
+<dialog class="fenetre feuille" id="compte-site" aria-labelledby="cs-titre">
+  <div class="fenetre-tete"><h2 id="cs-titre">Administrateurs</h2><button type="button" class="bouton" data-fermer>Fermer</button></div>
+  <section><h3>Qui administre le site</h3><p>Un administrateur voit et modifie tous les groupes.</p><ul class="nommes" id="cs-liste"></ul></section>
+  <details id="cs-moi"><summary>Modifier mon identifiant ou mon mot de passe</summary>
+    <form id="cs-compte" novalidate><div class="champs une"></div><p class="erreur" data-general role="alert"></p><div class="actions"><button class="bouton" type="submit">Enregistrer</button></div></form></details>
+  <details id="cs-plus"><summary>Ajouter un administrateur</summary>
+    <form id="cs-ajouter" novalidate><div class="champs une"></div><p class="erreur" data-general role="alert"></p><div class="actions"><button class="bouton" type="submit">Ajouter</button></div></form></details>
 </dialog>
 
 <dialog class="fenetre petite" id="question" aria-labelledby="qu-texte">

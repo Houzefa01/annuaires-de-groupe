@@ -66,7 +66,7 @@ test('sans connexion : aucune donnée, aucune action', async () => {
   const { U, membre } = await groupe(), m = await membre(); await m('POST', `${U}/fiche`, F(10)); const v = appareil();
   assert.deepEqual((await v('GET', `${U}/etat`)).d, { acces: false });
   for (const [me, u] of [['POST', '/fiche'], ['POST', '/verifier'], ['PUT', '/fiche/1'], ['DELETE', '/fiche/1'], ['POST', '/fiche/1/code'], ['POST', '/retrouver'], ['POST', '/gerer'], ['PUT', '/gestionnaires/1'], ['GET', '/export.csv'], ['PUT', '/reglages'], ['PUT', '/gestion'], ['DELETE', '']]) assert.equal((await v(me, U + u, F(11))).s, 401, u);
-  for (const [me, u] of [['GET', ''], ['GET', '/export.csv'], ['PUT', '/motdepasse'], ['DELETE', '/g/x'], ['POST', '/g/x/gestion']]) { assert.equal((await v(me, `/api/admin${u}`)).s, 401, u); assert.equal((await m(me, `/api/admin${u}`)).s, 401, u); }
+  for (const [me, u] of [['GET', ''], ['GET', '/export.csv'], ['PUT', '/compte'], ['POST', '/admins'], ['DELETE', '/admins/1'], ['DELETE', '/g/x'], ['POST', '/g/x/gestion']]) { assert.equal((await v(me, `/api/admin${u}`)).s, 401, u); assert.equal((await m(me, `/api/admin${u}`)).s, 401, u); }
 });
 test('groupes étanches : ni lecture, ni action, ni doublon entre deux groupes', async () => {
   const A = await groupe(), B = await groupe(), a = await A.membre(), b = await B.membre();
@@ -193,7 +193,14 @@ test('administrateur du site : voit, corrige et supprime tous les groupes ; comp
   const e = (await adm('GET', `${A1.U}/etat`)).d; assert.equal(e.site, true); assert.equal(e.contacts.length, 1); assert.equal((await adm('PUT', `${A1.U}/fiche/${id}`, S(91, { codeActuel: undefined }))).s, 200); assert.equal((await adm('PUT', `${A1.U}/reglages`, { nom: 'Admin un', detail: 'Corrigé' })).d.groupe.detail, 'Corrigé');
   assert.match((await adm('GET', '/api/admin/export.csv')).d, /"Admin un";"RAKOTO"/); const { code } = (await adm('POST', `/api/admin/g/${A1.slug}/gestion`)).d; assert.equal((await A1.g('GET', `${A1.U}/etat`)).d.acces, false); assert.equal((await appareil()('POST', '/api/entrer', { groupe: 'Admin un', motdepasse: code })).s, 200);
   assert.ok(!(await adm('DELETE', `/api/admin/g/${A1.slug}`)).d.groupes.some((g) => g.slug === A1.slug)); assert.equal((await a('GET', `${A1.U}/etat`)).d.acces, false);
-  assert.equal((await adm('PUT', '/api/admin/motdepasse', { actuel: 'faux', nouveau: 'Voile-Blanche-6' })).s, 403); assert.equal((await adm('PUT', '/api/admin/motdepasse', { actuel: S0, nouveau: 'Voile-Blanche-6' })).s, 200); assert.equal((await adm('GET', '/api/admin')).s, 401);
+  assert.equal((await adm('PUT', '/api/admin/compte', { identifiant: 'moi', actuel: 'faux', nouveau: 'Voile-Blanche-6' })).s, 403);
+  // un autre administrateur, puis changement de compte, puis retrait
+  assert.deepEqual(Object.keys((await adm('POST', '/api/admin/admins', { identifiant: 'MOI', motdepasse: 'court', actuel: S0 })).d.erreurs), ['identifiant', 'motdepasse']); assert.equal((await adm('POST', '/api/admin/admins', { identifiant: 'soa', motdepasse: 'Riviere-Verte-8', actuel: 'faux' })).s, 403);
+  assert.deepEqual((await adm('POST', '/api/admin/admins', { identifiant: 'Soa', motdepasse: 'Riviere-Verte-8', actuel: S0 })).d.admins.map((z) => z.identifiant), ['moi', 'soa']);
+  const deux = appareil(); await deux('POST', '/api/admin/entrer', { identifiant: 'soa', motdepasse: 'Riviere-Verte-8' }); const vue = (await deux('GET', '/api/admin')).d; assert.equal(vue.moi.identifiant, 'soa'); assert.equal((await deux('DELETE', `/api/admin/admins/${vue.moi.id}`)).s, 403); assert.doesNotMatch(JSON.stringify(vue), /s2:/);
+  assert.equal((await deux('PUT', '/api/admin/compte', { identifiant: 'soa.r', actuel: 'Riviere-Verte-8' })).d.moi.identifiant, 'soa.r'); assert.equal((await deux('GET', '/api/admin')).s, 200);
+  assert.equal((await adm('DELETE', `/api/admin/admins/${vue.moi.id}`)).d.admins.length, 1); assert.equal((await deux('GET', '/api/admin')).s, 401);
+  assert.equal((await adm('PUT', '/api/admin/compte', { identifiant: 'moi', actuel: S0, nouveau: 'Voile-Blanche-6' })).s, 200); assert.equal((await adm('GET', '/api/admin')).s, 401);
   for (let i = 0; i < 5; i++) await m('POST', '/api/admin/entrer', { identifiant: 'moi', motdepasse: `faux-${i}` }); assert.equal((await m('POST', '/api/admin/entrer', { identifiant: 'moi', motdepasse: 'Voile-Blanche-6' })).s, 429);
   assert.equal((await appareil()('GET', '/api/admin', null, { cookie: `admin=${Buffer.from(JSON.stringify({ k: 'x', e: Date.now() + 1e9 })).toString('base64url')}.abc` })).s, 401);
 });

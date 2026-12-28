@@ -342,7 +342,22 @@
   // ---- administration du site (/admin) ---------------------------------------------------------
   let groupesSite = [];
   if (pageAdmin) $('connexion-site').querySelector('.champs').append(champTexte({ n: 'identifiant', l: 'Identifiant', a: 'username', max: 60 }, 'si-nom'), champCode('motdepasse', 'si-mdp', 'Mot de passe', '', false));
-  if (pageAdmin) $('ms-form').querySelector('.champs').append(champCode('actuel', 'ms-actuel', 'Mot de passe actuel', '', false), champCode('nouveau', 'ms-nouveau', 'Nouveau mot de passe', 'Au moins 8 caractères. Les majuscules comptent.', true));
+  let compte = null;
+  const champsCompte = auBesoin(() => {
+    $('cs-compte').querySelector('.champs').append(champTexte({ n: 'identifiant', l: 'Mon identifiant', a: 'username', max: 40 }, 'cs-nom'), champCode('nouveau', 'cs-neuf', 'Nouveau mot de passe', 'Laissez vide pour garder l’actuel. Au moins 8 caractères ; les majuscules comptent.', true), champCode('actuel', 'cs-actuel', 'Mot de passe actuel, pour confirmer', '', false));
+    $('cs-ajouter').querySelector('.champs').append(champTexte({ n: 'identifiant', l: 'Identifiant du nouvel administrateur', a: 'off', max: 40 }, 'ca-nom'), champCode('motdepasse', 'ca-mdp', 'Son mot de passe', 'Au moins 8 caractères. Il pourra le changer ensuite.', true), champCode('actuel', 'ca-actuel', 'Votre mot de passe, pour confirmer', '', false));
+    return () => {};
+  });
+  function montrerCompte() {
+    champsCompte(); for (const f of ['cs-compte', 'cs-ajouter']) { $(f).reset(); montrerErreurs($(f)); } $('cs-nom').value = compte.moi.identifiant;
+    $('cs-liste').replaceChildren(...compte.admins.map((a) => {
+      const b = bouton('lien danger', 'Retirer', async () => {
+        if (!await confirmer(`Retirer ${a.identifiant} ?`, 'Ce compte ne pourra plus ouvrir l’administration.', 'Retirer')) return;
+        const r = await tenter(() => demander('DELETE', `/api/admin/admins/${a.id}`)); if (r) { montrerSite(r); montrerCompte(); }
+      }); b.setAttribute('aria-label', `Retirer l’administrateur ${a.identifiant}`);
+      return el('li', {}, el('b', {}, a.identifiant), a.id === compte.moi.id ? el('span', { class: 'role' }, 'Vous') : b);
+    }));
+  }
   function listerSite() {
     const mots = plat($('recherche').value).split(/\s+/).filter(Boolean), vus = groupesSite.filter((g) => mots.every((m) => plat(`${g.nom} ${g.detail}`).includes(m)));
     const date = (t) => new Date(t).toLocaleDateString('fr-FR', { day: 'numeric', month: 'short', year: 'numeric' }), personnes = (n) => `${n} ${n > 1 ? 'personnes' : 'personne'}`;
@@ -361,8 +376,8 @@
         el('div', { class: 'gestes' }, el('a', { class: 'agir', href: `/g/${g.slug}`, 'aria-label': `Ouvrir et gérer ${g.nom}` }, 'Ouvrir et gérer'), oubli, effacer));
     }));
   }
-  function montrerSite({ groupes }) {
-    groupesSite = groupes; const n = groupes.reduce((t, g) => t + g.personnes, 0);
+  function montrerSite(r) {
+    const { groupes } = r; compte = { moi: r.moi, admins: r.admins }; groupesSite = groupes; const n = groupes.reduce((t, g) => t + g.personnes, 0);
     $('titre').textContent = 'Administration'; $('chapo').textContent = 'Tous les groupes du site.'; $('patience').hidden = true; $('connexion-site').hidden = true; $('bilan').hidden = false; $('admin').hidden = false; $('quitter').hidden = false;
     document.querySelector('.tete-in').classList.remove('ferme'); $('zone-recherche').hidden = false; $('recherche').placeholder = 'Chercher un groupe'; $('recherche').setAttribute('aria-label', 'Chercher un groupe');
     $('bi-titre').textContent = `${groupes.length} ${groupes.length > 1 ? 'groupes' : 'groupe'}, ${n} ${n > 1 ? 'personnes' : 'personne'}`; const der = Math.max(0, ...groupes.map((g) => g.vu || 0));
@@ -374,10 +389,14 @@
     try { await demander('POST', '/api/admin/entrer', { identifiant: $('si-nom').value, motdepasse: $('si-mdp').value }); $('connexion-site').reset(); montrerErreurs($('connexion-site')); await administration(); }
     catch (e) { montrerErreurs($('connexion-site'), e); $('si-mdp').select(); }
   });
-  $('bi-mdp').addEventListener('click', () => { $('ms-form').reset(); montrerErreurs($('ms-form')); $('motdepasse-site').showModal(); $('ms-actuel').focus(); });
-  envoi($('ms-form'), async () => {
-    try { await demander('PUT', '/api/admin/motdepasse', { actuel: $('ms-actuel').value, nouveau: $('ms-nouveau').value }); $('motdepasse-site').close(); annoncer('Mot de passe changé.'); }
-    catch (e) { if (!perdu(e)) montrerErreurs($('ms-form'), e); }
+  $('bi-mdp').addEventListener('click', () => { montrerCompte(); $('compte-site').querySelectorAll('details').forEach((d) => { d.open = false; }); $('compte-site').showModal(); $('compte-site').scrollTop = 0; });
+  envoi($('cs-compte'), async () => {
+    try { montrerSite(await demander('PUT', '/api/admin/compte', { identifiant: $('cs-nom').value, nouveau: $('cs-neuf').value, actuel: $('cs-actuel').value })); montrerCompte(); $('cs-moi').open = false; annoncer('Votre compte est à jour.'); }
+    catch (e) { if (!perdu(e)) montrerErreurs($('cs-compte'), e); }
+  });
+  envoi($('cs-ajouter'), async () => {
+    try { const n = $('ca-nom').value.trim(); montrerSite(await demander('POST', '/api/admin/admins', { identifiant: n, motdepasse: $('ca-mdp').value, actuel: $('ca-actuel').value })); montrerCompte(); $('cs-plus').open = false; annoncer(`${n} est administrateur.`); }
+    catch (e) { if (!perdu(e)) montrerErreurs($('cs-ajouter'), e); }
   });
 
   // ---- se déconnecter, chercher ----------------------------------------------------------------

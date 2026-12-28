@@ -124,6 +124,9 @@ function creer({ dossier, essai = false }) {
       CREATE TABLE IF NOT EXISTS coord (fiche INTEGER NOT NULL REFERENCES fiches(id) ON DELETE CASCADE, groupe INTEGER NOT NULL, genre TEXT NOT NULL CHECK (genre IN ('t','e')),
         rang INTEGER NOT NULL, valeur TEXT NOT NULL, PRIMARY KEY (fiche, genre, rang), UNIQUE (groupe, genre, valeur));
       CREATE INDEX IF NOT EXISTS fiches_groupe ON fiches (groupe);`);
+    // administrateurs du site (/admin) ; le premier compte était rangé dans les réglages
+    db.exec('CREATE TABLE IF NOT EXISTS admins (id INTEGER PRIMARY KEY AUTOINCREMENT, identifiant TEXT NOT NULL UNIQUE, mot TEXT NOT NULL, cree INTEGER NOT NULL)');
+    if (reg('site')) { db.prepare('INSERT OR IGNORE INTO admins (identifiant,mot,cree) VALUES (?,?,?)').run(reg('siteNom'), reg('site'), Date.now()); db.exec("DELETE FROM reglages WHERE cle IN ('site','siteNom')"); }
     // gestionnaires nommés, et fiches d'une même personne dans plusieurs groupes (même « lien »)
     const colonnes = db.prepare('PRAGMA table_info(fiches)').all().map((c) => c.name);
     if (!colonnes.includes('gestionnaire')) db.exec('ALTER TABLE fiches ADD COLUMN gestionnaire INTEGER NOT NULL DEFAULT 0');
@@ -135,12 +138,14 @@ function creer({ dossier, essai = false }) {
   const parSlug = db.prepare('SELECT * FROM groupes WHERE slug=?'), parNom = db.prepare('SELECT * FROM groupes WHERE cle=?'), parId = db.prepare('SELECT * FROM fiches WHERE id=? AND groupe=?');
   const principal = () => db.prepare('SELECT * FROM groupes WHERE id=?').get(Number(reg('principal') || 0));
   // Administrateur du site (/admin) : session de 8 heures, fermée dès que son mot de passe change
-  const ADMIN = essai ? 'admin' : '__Host-admin', marqueSite = () => sha(`site${reg('site')}`).slice(0, 16);
-  const badgeSite = () => { const t = Buffer.from(JSON.stringify({ k: marqueSite(), e: Date.now() + 8 * 3600000 })).toString('base64url'); return cookie(ADMIN, `${t}.${signer(`site:${t}`)}`, 1 / 3, true); };
+  const ADMIN = essai ? 'admin' : '__Host-admin', marqueSite = (a) => sha(`site${a.id}${a.mot}`).slice(0, 16);
+  const parAdmin = db.prepare('SELECT * FROM admins WHERE id=?'), parIdentifiant = db.prepare('SELECT * FROM admins WHERE identifiant=?');
+  const badgeSite = (a) => { const t = Buffer.from(JSON.stringify({ a: Number(a.id), k: marqueSite(a), e: Date.now() + 8 * 3600000 })).toString('base64url'); return cookie(ADMIN, `${t}.${signer(`site:${t}`)}`, 1 / 3, true); };
+  /** L'administrateur connecté, ou null. */
   function estSite(req) {
     const [t, s] = String(cookies(req)[ADMIN] || '').split('.');
-    if (!reg('site') || !t || !s || !egal(s, signer(`site:${t}`))) return false;
-    try { const o = JSON.parse(Buffer.from(t, 'base64url')); return o.e > Date.now() && o.k === marqueSite(); } catch { return false; }
+    if (!t || !s || !egal(s, signer(`site:${t}`))) return null;
+    try { const o = JSON.parse(Buffer.from(t, 'base64url')), a = o.a && o.e > Date.now() ? parAdmin.get(o.a) : null; return a && o.k === marqueSite(a) ? a : null; } catch { return null; }
   }
   const marqueNeuve = () => crypto.randomBytes(12).toString('hex');
   const marque = (g, r) => sha(r === 'a' ? `a${g.id}${g.gestion}` : `m${g.id}${g.mot}`).slice(0, 16);        // change avec le mot de passe
@@ -189,7 +194,7 @@ function creer({ dossier, essai = false }) {
   function composer(chemin, req) {
     const carnet = lireCarnet(req), slug = /^\/g\/([a-z0-9-]{1,60})/.exec(chemin)?.[1], v = { titre: 'Annuaires de groupe', chapo: 'Les numéros et les e-mails de votre groupe, au même endroit.', page: 'accueil', h_patience: ' hidden', h_connexion: '', h_accueil: '' };
     let depart;
-    if (/^\/admin/.test(chemin)) { depart = estSite(req) ? listeSite() : { acces: false }; Object.assign(v, { titre: 'Administration', chapo: 'Réservée à l’administrateur du site.', page: 'admin', h_patience: '', h_connexion: ' hidden', h_accueil: ' hidden' }); }
+    if (/^\/admin/.test(chemin)) { const a = estSite(req); depart = a ? listeSite(a) : { acces: false }; Object.assign(v, { titre: 'Administration', chapo: 'Réservée à l’administrateur du site.', page: 'admin', h_patience: '', h_connexion: ' hidden', h_accueil: ' hidden' }); }
     else if (slug) {
       const g = parSlug.get(slug); depart = g ? etat(g, voirGroupe(g, carnet, estSite(req))) : { acces: false }; v.page = 'groupe'; v.h_accueil = ' hidden';
       if (depart.acces) Object.assign(v, { titre: g.nom, chapo: g.detail || 'Annuaire privé du groupe', h_patience: '', h_connexion: ' hidden' });
@@ -252,7 +257,7 @@ function creer({ dossier, essai = false }) {
     return null;
   }
   const voirGroupe = (g, carnet, site) => { const q = qui(g, carnet); if (!q.fiche && q.acces) q.ailleurs = ficheAilleurs(g, carnet); return site ? { ...q, acces: true, admin: true, site: true } : q; };
-  const listeSite = () => ({ groupes: db.prepare('SELECT g.*, COUNT(f.id) n, MAX(f.modifie) vu FROM groupes g LEFT JOIN fiches f ON f.groupe=g.id GROUP BY g.id').all().map((g) => ({ slug: g.slug, nom: g.nom, detail: g.detail, personnes: g.n, cree: g.cree, vu: g.vu })).sort((a, b) => collator.compare(a.nom, b.nom)) });
+  const listeSite = (a) => ({ moi: { id: a.id, identifiant: a.identifiant }, admins: db.prepare('SELECT id, identifiant FROM admins ORDER BY identifiant').all(), groupes: db.prepare('SELECT g.*, COUNT(f.id) n, MAX(f.modifie) vu FROM groupes g LEFT JOIN fiches f ON f.groupe=g.id GROUP BY g.id').all().map((g) => ({ slug: g.slug, nom: g.nom, detail: g.detail, personnes: g.n, cree: g.cree, vu: g.vu })).sort((a, b) => collator.compare(a.nom, b.nom)) });
   function listeAccueil(carnet) {
     const l = Object.keys(carnet).map((id) => db.prepare('SELECT * FROM groupes WHERE id=?').get(Number(id))).filter(Boolean).map((g) => ({ g, q: qui(g, carnet) })).filter((x) => x.q.acces);
     return { groupes: l.map(({ g, q }) => ({ slug: g.slug, nom: g.nom, detail: g.detail, personnes: combien(g), gestion: q.admin, inscrit: !!q.fiche })).sort((a, b) => collator.compare(a.nom, b.nom)) };
@@ -334,20 +339,39 @@ function creer({ dossier, essai = false }) {
     if (p === '/api/admin' || p.startsWith('/api/admin/')) {
       if (m === 'POST' && p === '/api/admin/entrer') {
         if (echecsSite.bloque(ip) || echecsSiteTous.bloque('*')) throw new Refus(429, 'Trop d’essais. Réessayez dans 15 minutes.');
-        const nomOk = egal(net(corps.identifiant, 60).toLowerCase(), reg('siteNom') || crypto.randomUUID()), mdpOk = await bonCode(String(corps.motdepasse || ''), reg('site') || LEURRE);
-        if (!nomOk || !mdpOk) { echecsSite.noter(ip); echecsSiteTous.noter('*'); process.stderr.write('[admin] connexion refusée\n'); throw new Refus(403, 'L’identifiant ou le mot de passe n’est pas le bon.'); }
-        return json({ ok: true }, 200, { 'Set-Cookie': badgeSite() });
+        const a = parIdentifiant.get(net(corps.identifiant, 60).toLowerCase()), bon = await bonCode(String(corps.motdepasse || ''), a ? a.mot : LEURRE);
+        if (!a || !bon) { echecsSite.noter(ip); echecsSiteTous.noter('*'); process.stderr.write('[admin] connexion refusée\n'); throw new Refus(403, 'L’identifiant ou le mot de passe n’est pas le bon.'); }
+        return json({ ok: true }, 200, { 'Set-Cookie': badgeSite(a) });
       }
       if (m === 'POST' && p === '/api/admin/sortir') return json({ ok: true }, 200, { 'Set-Cookie': cookie(ADMIN, '', 0, true) });
       if (!site) throw new Refus(401, 'Connectez-vous d’abord.');
-      const liste = () => json(listeSite());
+      const liste = () => json(listeSite(site));
       if (m === 'GET' && p === '/api/admin') return liste();
       if (m === 'GET' && p === '/api/admin/export.csv') return csv(res, 'tous-les-groupes', db.prepare('SELECT * FROM groupes').all().sort((a, b) => collator.compare(a.nom, b.nom)), true);
-      if (m === 'PUT' && p === '/api/admin/motdepasse') {
+      // son propre compte, et les autres administrateurs : toujours avec son mot de passe
+      const confirmer = async () => {
         if (echecsSite.bloque(ip)) throw new Refus(429, 'Trop d’essais. Réessayez dans 15 minutes.');
-        if (!await bonCode(String(corps.actuel || ''), reg('site'))) { echecsSite.noter(ip); throw new Refus(403, '', { erreurs: { actuel: 'Ce mot de passe n’est pas le bon.' } }); }
-        const c = mdpFaible(corps.nouveau); if (c) throw new Refus(422, '', { erreurs: { nouveau: c } });
-        poserReg.run('site', await empreinte(String(corps.nouveau))); return json({ ok: true }, 200, { 'Set-Cookie': badgeSite() });
+        if (!await bonCode(String(corps.actuel || ''), site.mot)) { echecsSite.noter(ip); throw new Refus(403, '', { erreurs: { actuel: 'Ce mot de passe n’est pas le bon.' } }); }
+      };
+      const verifierIdentifiant = (id) => { const n = net(corps.identifiant, 40).toLowerCase(), a = parIdentifiant.get(n); return [n, !/^[a-z0-9._-]{3,40}$/.test(n) ? '3 à 40 lettres sans accent ou chiffres.' : a && a.id !== id ? 'Cet identifiant est déjà pris.' : null]; };
+      if (m === 'PUT' && p === '/api/admin/compte') {
+        const [n, en] = verifierIdentifiant(site.id), change = !!String(corps.nouveau || ''), em = change ? mdpFaible(corps.nouveau, [n]) : null;
+        if (en || em) throw new Refus(422, '', { erreurs: { ...(en ? { identifiant: en } : {}), ...(em ? { nouveau: em } : {}) } });
+        await confirmer();
+        db.prepare('UPDATE admins SET identifiant=?, mot=? WHERE id=?').run(n, change ? await empreinte(String(corps.nouveau)) : site.mot, site.id);
+        const a = parAdmin.get(site.id); return json(listeSite(a), 200, { 'Set-Cookie': badgeSite(a) });
+      }
+      if (m === 'POST' && p === '/api/admin/admins') {
+        const [n, en] = verifierIdentifiant(0), em = mdpFaible(corps.motdepasse, [n]);
+        if (en || em) throw new Refus(422, '', { erreurs: { ...(en ? { identifiant: en } : {}), ...(em ? { motdepasse: em } : {}) } });
+        await confirmer();
+        if (db.prepare('SELECT COUNT(*) n FROM admins').get().n >= 20) throw new Refus(422, 'Il y a déjà 20 administrateurs.');
+        db.prepare('INSERT INTO admins (identifiant,mot,cree) VALUES (?,?,?)').run(n, await empreinte(String(corps.motdepasse)), Date.now()); return liste();
+      }
+      const w = /^\/api\/admin\/admins\/(\d{1,9})$/.exec(p);
+      if (w && m === 'DELETE') {
+        if (Number(w[1]) === site.id) throw new Refus(403, 'Vous ne pouvez pas retirer votre propre compte.');
+        db.prepare('DELETE FROM admins WHERE id=?').run(Number(w[1])); return liste();
       }
       const x = /^\/api\/admin\/g\/([a-z0-9-]{1,60})(\/gestion)?$/.exec(p), g = x && parSlug.get(x[1]);
       if (!g) throw new Refus(404, 'Ce groupe n’existe plus.');
@@ -532,7 +556,7 @@ function creer({ dossier, essai = false }) {
     db.prepare('DELETE FROM groupes WHERE cree<? AND id<>? AND NOT EXISTS (SELECT 1 FROM fiches WHERE groupe=groupes.id)').run(Date.now() - 30 * JOUR, Number(reg('principal') || 0));
     return f;
   }
-  return { poserSite: async (nom, mdp) => { const e = await empreinte(mdp); poserReg.run('siteNom', nom.toLowerCase()); poserReg.run('site', e); }, repondre, db, reg, sauvegarder, principal, nouveauCode, poserGestion: async (g, c) => db.prepare('UPDATE groupes SET gestion=? WHERE id=?').run(await empreinte(lisserMdp(c)), g.id), choisirPrincipal: (slug) => poserReg.run('principal', String(parSlug.get(slug).id)) };
+  return { poserSite: async (nom, mdp) => { const e = await empreinte(mdp); db.prepare('INSERT INTO admins (identifiant,mot,cree) VALUES (?,?,?) ON CONFLICT(identifiant) DO UPDATE SET mot=excluded.mot').run(nom.toLowerCase(), e, Date.now()); }, repondre, db, reg, sauvegarder, principal, nouveauCode, poserGestion: async (g, c) => db.prepare('UPDATE groupes SET gestion=? WHERE id=?').run(await empreinte(lisserMdp(c)), g.id), choisirPrincipal: (slug) => poserReg.run('principal', String(parSlug.get(slug).id)) };
 }
 
 module.exports = { creer, telephone, afficherTelephone, verifier, refuserCode, mdpFaible, verifierGroupe, slugDe };

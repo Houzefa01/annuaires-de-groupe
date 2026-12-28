@@ -1,0 +1,9 @@
+# Tunnel réservé à l'annuaire, côté secours : allumé seulement pendant une panne du principal.
+tunnel: annuaire
+credentials-file: /etc/annuaire-relais/tunnel.json
+grace-period: 1s
+metrics: 127.0.0.1:0
+ingress:
+  - hostname: annuaire.exemple.org
+    service: http://127.0.0.1:34580
+  - service: http_status:404

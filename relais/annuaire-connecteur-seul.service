@@ -1,0 +1,16 @@
+# Filet : si le relais lui-même ne démarre plus, le site reste joignable sans lui (sans secours).
+[Unit]
+Description=Annuaire de groupe, tunnel public sans relais
+Conflicts=annuaire-relais.service
+After=network-online.target
+
+[Service]
+User=annuaire-groupe
+ExecStart=/usr/local/bin/cloudflared --config /etc/annuaire-relais/tunnel.yml --no-autoupdate tunnel run
+Restart=always
+RestartSec=5
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+MemoryMax=150M

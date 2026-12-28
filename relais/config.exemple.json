@@ -1,0 +1,4 @@
+{ "role": "principal", "noeud": "a", "secret": "une longue suite aléatoire, la même des deux côtés",
+  "dossier": "/var/lib/annuaire-groupe", "port": 80, "portPair": 34582, "public": "https://annuaire.exemple.org",
+  "lien": ["ssh", "-N", "-L", "127.0.0.1:34582:127.0.0.1:34581", "annuaire-lien@secours.exemple.org"],
+  "connecteur": ["cloudflared", "--config", "/etc/annuaire-relais/tunnel.yml", "tunnel", "run"] }

@@ -45,6 +45,7 @@ SystemCallErrorNumber=EPERM
 MemoryMax=200M
 CPUQuota=90%
 TasksMax=40
+LimitNOFILE=8192
 
 [Install]
 WantedBy=multi-user.target

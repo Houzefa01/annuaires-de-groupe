@@ -2,11 +2,11 @@
 // Annuaires de groupe : tout le monde peut créer un groupe ; chacun y enregistre sa fiche (nom, prénom, numéros, e-mails). 2026-12-28
 // Sans dépendance : node:http + node:sqlite. Les contacts d'un groupe ne sont lisibles qu'avec son mot de passe ou son invitation.
 // Une fiche ne se modifie qu'avec le code personnel créé à l'inscription (gardé sous forme d'empreinte scrypt).
-const http = require('node:http'), fs = require('node:fs'), path = require('node:path'), crypto = require('node:crypto'), zlib = require('node:zlib');
+const http = require('node:http'), fs = require('node:fs'), path = require('node:path'), crypto = require('node:crypto'), zlib = require('node:zlib'), { pipeline: relierFlux } = require('node:stream'), { pipeline } = require('node:stream/promises');
 const { DatabaseSync } = require('node:sqlite');
 
 const ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';      // sans I, L, O, 0, 1 : faciles à confondre
-const JOUR = 86400000, PLUSIEURS = 5, PUBLIC = path.join(__dirname, 'public');
+const JOUR = 86400000, PLUSIEURS = 5, PUBLIC = path.join(__dirname, 'public'), TUTORIELS = path.join(__dirname, 'tutoriels');
 const TYPES = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.svg': 'image/svg+xml', '.woff2': 'font/woff2' };
 const sha = (x) => crypto.createHash('sha256').update(String(x)).digest('hex');
 const egal = (a, b) => crypto.timingSafeEqual(Buffer.from(sha(a)), Buffer.from(sha(b)));
@@ -104,14 +104,14 @@ function verifierGroupe(corps) {
 function limiteur(max, duree) {
   const m = new Map();
   setInterval(() => { const n = Date.now(); for (const [k, v] of m) if (v.fin < n) m.delete(k); }, 60000).unref();
-  return { bloque: (k) => { const v = m.get(k); return !!v && v.fin > Date.now() && v.n >= max; },
+  return { vider: () => m.clear(), bloque: (k) => { const v = m.get(k); return !!v && v.fin > Date.now() && v.n >= max; },
     noter: (k) => { const v = m.get(k); if (!v || v.fin < Date.now()) m.set(k, { n: 1, fin: Date.now() + duree }); else v.n++; } };
 }
 
-function creer({ dossier, essai = false }) {
+function creer({ dossier, essai = false, tutoriels = TUTORIELS }) {
   fs.mkdirSync(dossier, { recursive: true, mode: 0o700 });
   const db = new DatabaseSync(path.join(dossier, 'annuaire.db'));
-  db.exec('PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON; CREATE TABLE IF NOT EXISTS reglages (cle TEXT PRIMARY KEY, valeur TEXT NOT NULL);');
+  db.exec('PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON; CREATE TABLE IF NOT EXISTS reglages (cle TEXT PRIMARY KEY, valeur TEXT NOT NULL);');
   const lireReg = db.prepare('SELECT valeur FROM reglages WHERE cle=?'), poserReg = db.prepare('INSERT INTO reglages VALUES (?,?) ON CONFLICT(cle) DO UPDATE SET valeur=excluded.valeur');
   const reg = (c) => lireReg.get(c)?.valeur;
   function transaction(faire) { db.exec('BEGIN IMMEDIATE'); try { const r = faire(); db.exec('COMMIT'); return r; } catch (e) { db.exec('ROLLBACK'); throw e; } }
@@ -132,6 +132,24 @@ function creer({ dossier, essai = false }) {
     if (!colonnes.includes('gestionnaire')) db.exec('ALTER TABLE fiches ADD COLUMN gestionnaire INTEGER NOT NULL DEFAULT 0');
     if (!colonnes.includes('lien')) db.exec('ALTER TABLE fiches ADD COLUMN lien TEXT');
     db.exec('CREATE INDEX IF NOT EXISTS fiches_lien ON fiches (lien); CREATE INDEX IF NOT EXISTS coord_valeur ON coord (genre, valeur)');
+    // discussion du groupe ; une fiche effacée laisse ses messages sans nom (« Ancien membre »)
+    db.exec(`CREATE TABLE IF NOT EXISTS messages (id INTEGER PRIMARY KEY AUTOINCREMENT, groupe INTEGER NOT NULL REFERENCES groupes(id) ON DELETE CASCADE,
+        fiche INTEGER REFERENCES fiches(id) ON DELETE SET NULL, site INTEGER NOT NULL DEFAULT 0, texte TEXT NOT NULL, cree INTEGER NOT NULL);
+      CREATE INDEX IF NOT EXISTS messages_groupe ON messages (groupe, id); CREATE INDEX IF NOT EXISTS messages_fiche ON messages (fiche);
+      CREATE TABLE IF NOT EXISTS infos (id INTEGER PRIMARY KEY AUTOINCREMENT, groupe INTEGER NOT NULL REFERENCES groupes(id) ON DELETE CASCADE,
+        fiche INTEGER REFERENCES fiches(id) ON DELETE SET NULL, titre TEXT NOT NULL, texte TEXT NOT NULL, cree INTEGER NOT NULL, modifie INTEGER NOT NULL);
+      CREATE INDEX IF NOT EXISTS infos_groupe ON infos (groupe, id);
+      CREATE TABLE IF NOT EXISTS vus (fiche INTEGER PRIMARY KEY REFERENCES fiches(id) ON DELETE CASCADE, groupe INTEGER NOT NULL REFERENCES groupes(id) ON DELETE CASCADE, message INTEGER NOT NULL);
+      CREATE INDEX IF NOT EXISTS vus_groupe ON vus (groupe);
+      CREATE TABLE IF NOT EXISTS reactions (message INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE, fiche INTEGER NOT NULL REFERENCES fiches(id) ON DELETE CASCADE, genre TEXT NOT NULL, cree INTEGER NOT NULL, PRIMARY KEY (message, fiche)) WITHOUT ROWID;
+      CREATE INDEX IF NOT EXISTS reactions_fiche ON reactions (fiche);
+      CREATE TABLE IF NOT EXISTS vus_infos (info INTEGER NOT NULL REFERENCES infos(id) ON DELETE CASCADE, fiche INTEGER NOT NULL REFERENCES fiches(id) ON DELETE CASCADE, quand INTEGER NOT NULL, PRIMARY KEY (info, fiche)) WITHOUT ROWID;
+      CREATE INDEX IF NOT EXISTS vus_infos_fiche ON vus_infos (fiche);
+      CREATE TABLE IF NOT EXISTS photos (fiche INTEGER PRIMARY KEY REFERENCES fiches(id) ON DELETE CASCADE, type TEXT NOT NULL, marque TEXT NOT NULL, corps BLOB NOT NULL);
+      CREATE TABLE IF NOT EXISTS pieces (id TEXT PRIMARY KEY, message INTEGER NOT NULL UNIQUE REFERENCES messages(id) ON DELETE CASCADE, groupe INTEGER NOT NULL REFERENCES groupes(id) ON DELETE CASCADE,
+        genre TEXT NOT NULL CHECK (genre IN ('image','voix','fichier')), type TEXT NOT NULL, nom TEXT NOT NULL, taille INTEGER NOT NULL, mini INTEGER NOT NULL DEFAULT 0, tmini TEXT, duree INTEGER, l INTEGER, h INTEGER, onde TEXT);
+      CREATE INDEX IF NOT EXISTS pieces_groupe ON pieces (groupe)`);
+    if (!db.prepare('PRAGMA table_info(messages)').all().some((c) => c.name === 'modifie')) db.exec('ALTER TABLE messages ADD COLUMN modifie INTEGER');
   });
   const CARNET = essai ? 'carnet' : '__Host-carnet';
   const signer = (t) => crypto.createHmac('sha256', reg('secret')).update(t).digest('base64url');
@@ -178,6 +196,69 @@ function creer({ dossier, essai = false }) {
   const echecs = limiteur(10, 15 * 60000), echecsGroupe = limiteur(300, 3600000), ajouts = limiteur(60, 3600000), creations = limiteur(10, JOUR), noms = limiteur(60, 3600000), debit = limiteur(300, 60000);
   const echecsPerso = limiteur(8, 15 * 60000), echecsFiche = limiteur(40, 3600000), echecsSite = limiteur(5, 15 * 60000), echecsSiteTous = limiteur(60, 3600000);
 
+  // ---- discussion du groupe --------------------------------------------------------
+  const GARDES = 50000, PAGE = 50, LONG = 1000, vite = limiteur(8, 15000), beaucoup = limiteur(200, 3600000), signes = limiteur(25, 60000), debitSignes = limiteur(1500, 60000);
+  const simplifier = (t) => String(t ?? '').normalize('NFD').replace(/\p{M}/gu, '').toLowerCase(); db.function('simple', { deterministic: true }, simplifier);      // « resume » trouve « Résumé »
+  const LIRE = 'SELECT m.id, m.fiche, m.site, m.texte, m.cree, m.modifie, f.nom, f.prenom, p.id AS pid, p.genre, p.nom AS pnom, p.taille, p.mini, p.duree, p.l, p.h, p.onde FROM messages m LEFT JOIN fiches f ON f.id=m.fiche LEFT JOIN pieces p ON p.message=m.id WHERE m.groupe=?';
+  // une réaction par personne et par message ; les dessins sont ceux du site (symboles r-… de index.html)
+  const REACTIONS = ['flamme', 'coeur', 'pouce', 'rire', 'etonne', 'bravo'], reagir = limiteur(40, 60000), lireReactions = db.prepare('SELECT r.genre, r.fiche, f.prenom, f.nom FROM reactions r JOIN fiches f ON f.id=r.fiche WHERE r.message=? ORDER BY r.cree, r.fiche');
+  const reactions = (id) => lireReactions.all(id).map((r) => ({ genre: r.genre, fiche: r.fiche, qui: `${r.prenom} ${r.nom}` }));
+  const enMessage = (x) => ({ id: x.id, fiche: x.fiche, nom: x.site ? 'Administrateur du site' : x.fiche ? x.nom : 'Ancien membre', prenom: x.fiche && !x.site ? x.prenom : '', texte: x.texte, date: x.cree, ...(x.modifie ? { modifie: true } : {}), ...(x.site ? { site: true } : {}), reactions: reactions(x.id),
+    ...(x.pid ? { piece: { id: x.pid, genre: x.genre, nom: x.pnom, taille: x.taille - x.mini, ...(x.genre === 'image' ? { l: x.l, h: x.h, mini: !!x.mini } : x.genre === 'voix' ? { duree: x.duree, onde: x.onde } : {}) } } : {}) });
+  function messages(g, avant) {
+    const l = db.prepare(`${LIRE} AND m.id<? ORDER BY m.id DESC LIMIT ?`).all(g.id, avant || Number.MAX_SAFE_INTEGER, PAGE + 1);
+    return { messages: l.slice(0, PAGE).reverse().map(enMessage), reste: l.length > PAGE };
+  }
+  // « vu » : pour chaque fiche, le dernier message vu. Écrits et annoncés par lots, une fois par seconde : cent lecteurs ne font qu'un envoi.
+  const LIRE_VUS = 'SELECT v.fiche, v.message, f.nom, f.prenom FROM vus v JOIN fiches f ON f.id=v.fiche WHERE v.groupe=?', aNoter = new Map(); let lot = null;
+  const vus = (g) => db.prepare(`${LIRE_VUS} ORDER BY f.nom, f.prenom`).all(g.id);
+  function noterVu(g, fiche, message) { const x = aNoter.get(fiche); if (!x || x.message < message) aNoter.set(fiche, { groupe: g.id, message }); lot ||= setTimeout(ecrireVus, 1000); }
+  function ecrireVus() {
+    clearTimeout(lot); lot = null; if (!aNoter.size) return; const l = [...aNoter], parGroupe = new Map(); aNoter.clear();
+    const p = db.prepare('INSERT INTO vus (fiche,groupe,message) SELECT id,groupe,? FROM fiches WHERE id=? AND groupe=? ON CONFLICT(fiche) DO UPDATE SET message=excluded.message WHERE excluded.message>vus.message');
+    db.exec('BEGIN'); try { for (const [fiche, x] of l) if (p.run(x.message, fiche, x.groupe).changes) parGroupe.set(x.groupe, [...(parGroupe.get(x.groupe) || []), fiche]); db.exec('COMMIT'); } catch (e) { db.exec('ROLLBACK'); process.stderr.write(`[vus] ${e.message}\n`); return; }
+    for (const [id, fiches] of parGroupe) { const s = new Set(fiches); diffuser({ id }, 'vu', vus({ id }).filter((x) => s.has(x.fiche))); }
+  }
+  const nettoyerTexte = (t) => String(t ?? '').normalize('NFC').replace(/\r\n?/g, '\n').replace(/[^\P{C}\n\u200d]/gu, '').replace(/[^\S\n]+/g, ' ').replace(/ ?\n ?/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+  // Infos importantes : lues par tous les membres, écrites et effacées par les gestionnaires seulement
+  const lireVusInfos = db.prepare('SELECT fiche FROM vus_infos WHERE info=? ORDER BY quand, fiche');
+  const infos = (g) => db.prepare('SELECT i.*, f.nom, f.prenom FROM infos i LEFT JOIN fiches f ON f.id=i.fiche WHERE i.groupe=? ORDER BY i.id DESC').all(g.id).map((x) => ({ id: x.id, titre: x.titre, texte: x.texte, fiche: x.fiche, par: x.fiche ? `${x.prenom} ${x.nom}` : 'le gestionnaire', date: x.cree, modifie: x.modifie, vus: lireVusInfos.all(x.id).map((v) => v.fiche) }));
+  /** La liste des membres a changé (fiche, rôle, photo) : les pages ouvertes la relisent. Plusieurs changements de suite ne font qu'une annonce. */
+  const gensEnCours = new Map(); function gensChanges(id) { if (!gensEnCours.has(id)) gensEnCours.set(id, setTimeout(() => { gensEnCours.delete(id); diffuser({ id }, 'gens', {}); }, essai ? 20 : 400).unref()); }
+  const PORTRAIT = 150000; async function lirePortrait(req) {
+    memeOrigine(req); if (!/^application\/octet-stream\b/.test(req.headers['content-type'] || '')) throw new Refus(415, 'Demande refusée.'); const l = []; let n = 0; req.setTimeout(20000, () => req.destroy());
+    for await (const x of req) { n += x.length; if (n > PORTRAIT) throw new Refus(413, 'Cette photo est trop lourde.'); l.push(x); } const c = Buffer.concat(l), tete = Buffer.alloc(16); c.copy(tete, 0, 0, 16);
+    const type = vraiType(tete); if (n < 100 || !['image/webp', 'image/jpeg'].includes(type)) throw new Refus(422, 'Cette image n’est pas lisible.'); return { type, corps: c };
+  }
+  function verifierInfo(corps) {
+    const i = { titre: nettoyerTexte(corps.titre).replace(/\n+/g, ' '), texte: nettoyerTexte(corps.texte) }, e = {};
+    if (!i.titre) e.titre = 'Écrivez un titre.'; else if (i.titre.length > 100) e.titre = 'Ce titre est trop long : 100 caractères au plus.';
+    if (!i.texte) e.texte = 'Écrivez l’information.'; else if (i.texte.length > 2000) e.texte = 'Ce texte est trop long : 2 000 caractères au plus.';
+    if (Object.keys(e).length) throw new Refus(422, 'Vérifiez les champs indiqués.', { erreurs: e }); return i;
+  }
+  // Messages en direct : une liaison ouverte par page. Le droit d'accès est revérifié avant chaque envoi et toutes les 25 secondes.
+  const liaisons = new Set();
+  function encoreMembre(l) { const g = parSlug.get(l.slug); return !!g && g.id === l.groupe && voirGroupe(g, lireCarnet(l.req), estSite(l.req)).acces; }
+  function envoyerA(l, t) { if (!encoreMembre(l) || l.res.writableLength > 65536) { liaisons.delete(l); l.res.end(); return; } l.res.write(t); }
+  function diffuser(g, genre, o) { const t = `event: ${genre}\ndata: ${JSON.stringify(o)}\n\n`; for (const l of [...liaisons]) if (l.groupe === g.id) envoyerA(l, t); }
+  setInterval(() => { for (const l of [...liaisons]) envoyerA(l, ': la\n\n'); }, 25000).unref();
+  function relier(req, res, g, ip) {
+    const memes = [...liaisons].filter((l) => l.ip === ip);
+    if (liaisons.size >= 600 || memes.length >= 80) throw new Refus(503, 'La discussion est très demandée. Réessayez dans un instant.');
+    const l = { req, res, slug: g.slug, groupe: g.id, ip, fiche: voirGroupe(g, lireCarnet(req), estSite(req)).fiche?.id || null };
+    res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-store, no-transform', 'X-Accel-Buffering': 'no' });
+    res.write('retry: 4000\n\n'); liaisons.add(l); if (l.fiche) partis.delete(l.fiche); res.write(`event: presents\ndata: ${JSON.stringify(presents(g.id))}\n\n`); annoncerPresents(g.id, 400);
+    res.on('close', () => { liaisons.delete(l); if (l.fiche && ![...liaisons].some((x) => x.fiche === l.fiche)) { partis.set(l.fiche, { groupe: g.id, fin: Date.now() + ABSENCE }); annoncerPresents(g.id, ABSENCE + 50); } });
+  }
+  // membres en ligne : ceux dont une page est ouverte. Une coupure de quelques secondes ne compte pas comme un départ.
+  const partis = new Map(), minuteurs = new Map(), dernierDit = new Map(), ABSENCE = essai ? 1200 : 8000;
+  function presents(id) { const s = new Set(), n = Date.now(); for (const l of liaisons) if (l.groupe === id && l.fiche) s.add(l.fiche); for (const [f, x] of partis) if (x.fin <= n) partis.delete(f); else if (x.groupe === id) s.add(f); return [...s].sort((a, b) => a - b); }
+  function annoncerPresents(id, delai) {
+    const fin = Date.now() + delai, m = minuteurs.get(id); if (m && m.fin <= fin) { m.encore = Math.max(m.encore || 0, fin); return; } clearTimeout(m?.t);
+    const x = { fin, encore: Math.max(m?.fin || 0, m?.encore || 0) }; minuteurs.set(id, x);
+    x.t = setTimeout(() => { minuteurs.delete(id); const l = presents(id), t = l.join(); if (![...liaisons].some((y) => y.groupe === id)) dernierDit.delete(id); else if (dernierDit.get(id) !== t) { dernierDit.set(id, t); diffuser({ id }, 'presents', l); } if (x.encore > Date.now()) annoncerPresents(id, x.encore - Date.now()); }, delai); x.t.unref();
+  }
+
   // ---- fichiers de la page ------------------------------------------------------
   const fichiers = {};
   for (const n of fs.readdirSync(PUBLIC)) fichiers['/' + n] = { corps: fs.readFileSync(path.join(PUBLIC, n)), type: TYPES[path.extname(n)] || 'application/octet-stream' };
@@ -188,11 +269,97 @@ function creer({ dossier, essai = false }) {
   avecVersion(page); avecVersion(fichiers['/style.css']);
 
   delete fichiers['/index.html'];
-  const modele = page.corps.toString('utf8').split(/\{\{(\w+)\}\}/);         // texte, nom, texte, nom…
+
+  // ---- tutoriels en vidéo : la page est composée une fois, les vidéos sont lues sur le disque par morceaux
   const html = (t) => String(t).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  const lectures = new Map(), guide = fichiers['/tutoriels.html'].corps.toString('utf8'); delete fichiers['/tutoriels.html'];
+  let videos = {}, films = [], filmsVus = 0, filmsDate = -1;
+  /** Relu quand films.json change : on ajoute ou remplace les vidéos sans couper le site. */
+  function chargerFilms() {
+    if (Date.now() - filmsVus < (essai ? 0 : 20000)) return; filmsVus = Date.now(); let d = 0; try { d = fs.statSync(path.join(tutoriels, 'films.json')).mtimeMs; } catch { /* site installé sans les vidéos */ } if (d === filmsDate) return;
+    filmsDate = d; const v = {}, duree = (n) => (n < 60 ? `${Math.round(n)} s` : `${Math.floor(n / 60)} min ${String(Math.round(n % 60)).padStart(2, '0')} s`); let l = [];
+    try {
+      l = d ? JSON.parse(fs.readFileSync(path.join(tutoriels, 'films.json'), 'utf8')).filter((x) => /^[\w-]+$/.test(x.fichier) && ['mp4', 'webp'].every((e) => fs.existsSync(path.join(tutoriels, `${x.fichier}.${e}`)))) : [];
+      for (const x of l) for (const [e, type] of [['mp4', 'video/mp4'], ['webp', 'image/webp']]) {
+        const chemin = path.join(tutoriels, `${x.fichier}.${e}`), h = crypto.createHash('sha256').update(fs.readFileSync(chemin)).digest('hex').slice(0, 12);
+        v[`/tutoriels/${x.fichier}.${e}`] = { chemin, taille: fs.statSync(chemin).size, type, etag: `"${h}"` }; x[e] = `/tutoriels/${x.fichier}.${e}?v=${h}`;
+      }
+    } catch (e) { process.stderr.write(`[tutoriels] ${e.message}\n`); return; }
+    films = l; videos = v; delete fichiers['/tutoriels']; if (!l.length) return;
+    const f = { type: TYPES['.html'], corps: Buffer.from(guide.replace('{{theme}}', () => theme).replace('{{films}}', () => l.map((x) => `<article class="tuto"><video controls playsinline preload="none" width="1280" height="720" poster="${x.webp}" src="${x.mp4}" aria-label="Vidéo : ${html(x.titre)}"></video><h2>${html(x.titre)}</h2><p>${html(x.resume)} <span class="duree">${duree(x.duree)}</span></p><details><summary>Lire les étapes</summary><ol>${x.etapes.map(([t, y]) => `<li><b>${html(t)}</b> ${html(y)}</li>`).join('')}</ol></details></article>`).join('\n'))) };
+    avecVersion(f); preparer(f); fichiers['/tutoriels'] = f;
+  }
+  /** Envoie un fichier du disque, entier ou par morceaux (lecture d'un son ou d'une vidéo). v : chemin, debut, taille, type, etag, cache, plus. */
+  function envoyerFichier(req, res, v) {
+    const e = { ETag: v.etag, 'Accept-Ranges': 'bytes', 'Cache-Control': v.cache, ...v.plus }, d = v.debut || 0;
+    if (String(req.headers['if-none-match'] || '').replace(/^W\//, '') === v.etag) { res.writeHead(304, e); return res.end(); }
+    const r = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range || ''), partie = r && (r[1] || r[2]) && (!req.headers['if-range'] || req.headers['if-range'] === v.etag); let a = 0, b = v.taille - 1;
+    if (partie) { if (r[1]) { a = Number(r[1]); if (r[2]) b = Math.min(b, Number(r[2])); } else a = Math.max(0, v.taille - Number(r[2])); if (a > b) { res.writeHead(416, { 'Content-Range': `bytes */${v.taille}`, 'Cache-Control': 'no-store' }); return res.end(); } }
+    const ip = adresse(req), n = lectures.get(ip) || 0, tous = [...lectures.values()].reduce((x, y) => x + y, 0); if (n >= 120 || tous >= 300) throw new Refus(503, 'Le site est très demandé. Réessayez dans un instant.');
+    res.writeHead(partie ? 206 : 200, { ...e, 'Content-Type': v.type, 'Content-Length': b - a + 1, ...(partie ? { 'Content-Range': `bytes ${a}-${b}/${v.taille}` } : {}) });
+    if (req.method === 'HEAD') return res.end();
+    lectures.set(ip, n + 1); const flux = fs.createReadStream(v.chemin, { start: d + a, end: d + b });
+    relierFlux(flux, res, () => { const k = lectures.get(ip) - 1; if (k > 0) lectures.set(ip, k); else lectures.delete(ip); });      // une lecture interrompue ferme aussi le fichier
+  }
+
+  // ---- pièces jointes de la discussion : photos, messages vocaux, fichiers. Gardées sur le disque, lisibles seulement par les membres du groupe.
+  const PIECES = path.join(dossier, 'pieces'), MO = 1048576, POIDS = 15 * MO, PAR_GROUPE = 1024 * MO, EN_TOUT = 20480 * MO, envois = new Map(), parHeure = limiteur(60, 3600000);
+  fs.mkdirSync(PIECES, { recursive: true, mode: 0o700 }); for (const d of fs.readdirSync(PIECES)) for (const n of fs.readdirSync(path.join(PIECES, d))) if (n.endsWith('.tmp')) fs.rmSync(path.join(PIECES, d, n));     // envois coupés par un arrêt
+  const PROGRAMMES = /\.(exe|msi|msix|bat|cmd|com|scr|pif|cpl|ps1|vbs|vbe|jse|wsf|wsh|hta|lnk|reg|jar|apk|xapk|dmg|pkg|appimage|deb|rpm)$/i;
+  const REFUS_PROGRAMME = 'Les programmes sont refusés : ils peuvent abîmer l’appareil de celui qui les ouvre.';
+  /** Le vrai type d'après les premiers octets, jamais d'après ce qu'annonce l'appareil. */
+  function vraiType(o) {
+    const t = o.toString('latin1');
+    if (t.startsWith('\xff\xd8\xff')) return 'image/jpeg'; if (t.startsWith('\x89PNG\r\n')) return 'image/png'; if (/^GIF8[79]a/.test(t)) return 'image/gif'; if (/^RIFF[^]{4}WEBP/.test(t)) return 'image/webp';
+    if (t.startsWith('\x1aE\xdf\xa3')) return 'audio/webm'; if (t.startsWith('OggS')) return 'audio/ogg'; if (t.slice(4, 8) === 'ftyp') return 'audio/mp4'; if (t.startsWith('MZ') || t.startsWith('\x7fELF')) return 'programme'; return '';
+  }
+  async function recevoirPiece(req, g, q, site, url) {
+    memeOrigine(req); if (!/^application\/octet-stream\b/.test(req.headers['content-type'] || '')) throw new Refus(415, 'Demande refusée.');
+    if (!q.fiche && !q.site) throw new Refus(403, 'Ajoutez votre fiche pour participer à la discussion.');
+    const u = (c) => url.searchParams.get(c) || '', nb = (c, max) => { const n = Number(u(c)); return Number.isInteger(n) && n > 0 && n <= max ? n : 0; }, genre = u('genre'), k = q.fiche ? `f${q.fiche.id}` : `s${site.id}`;
+    const texte = nettoyerTexte(u('texte')), nom = nettoyerTexte(u('nom')).replace(/[\n/\\:*?"<>|]+/g, ' ').replace(/^[. ]+/, '').trim().replace(/^(.{90}).*?(\.\w{1,8})?$/u, '$1$2') || 'fichier';
+    const taille = Number(req.headers['content-length']), mini = genre === 'image' ? nb('mini', 120000) : 0;
+    if (!['image', 'voix', 'fichier'].includes(genre)) throw new Refus(422, 'Demande refusée.');
+    if (texte.length > LONG) throw new Refus(422, `Ce message est trop long : ${LONG} caractères au plus.`);
+    if (!Number.isInteger(taille) || taille <= mini) throw new Refus(422, `« ${nom} » est vide.`); if (taille - mini > POIDS) throw new Refus(413, `« ${nom} » est trop lourd : 15 Mo au plus.`);
+    if (genre === 'fichier' && PROGRAMMES.test(nom)) throw new Refus(422, REFUS_PROGRAMME);
+    if (vite.bloque(k) || beaucoup.bloque(k) || parHeure.bloque(k) || (envois.get(k) || 0) >= 3 || envois.size >= 30) throw new Refus(429, 'Trop d’envois d’un coup. Attendez un instant.');
+    const somme = (sql, ...x) => db.prepare(`SELECT COALESCE(SUM(taille),0) n FROM pieces ${sql}`).get(...x).n, disque = fs.statfsSync(dossier);
+    if (somme('WHERE groupe=?', g.id) + taille > PAR_GROUPE) throw new Refus(507, 'Votre groupe a rempli son espace de 1 Go. Effacez d’anciens fichiers pour en envoyer d’autres.');
+    if (somme('') + taille > EN_TOUT || disque.bavail * disque.bsize < (essai ? 50 : 15360) * MO) throw new Refus(507, 'Le site n’a plus de place pour les fichiers. Prévenez son administrateur.');
+    vite.noter(k); beaucoup.noter(k); parHeure.noter(k); envois.set(k, (envois.get(k) || 0) + 1);
+    const id = crypto.randomBytes(16).toString('hex'), d = path.join(PIECES, String(g.id)), tmp = path.join(d, `${id}.tmp`), chemin = path.join(d, id); fs.mkdirSync(d, { recursive: true, mode: 0o700 });
+    try {
+      let recu = 0; req.setTimeout(45000, () => req.destroy());                                    // plus rien depuis 45 s : envoi abandonné
+      await pipeline(req, async function* (flux) { for await (const x of flux) { recu += x.length; if (recu > taille) throw new Refus(413, 'Envoi trop lourd.'); yield x; } }, fs.createWriteStream(tmp, { mode: 0o600 }));
+      if (recu !== taille) throw new Refus(400, 'L’envoi a été coupé. Réessayez.');
+      const f = fs.openSync(tmp, 'r'), lire = (ou) => { const o = Buffer.alloc(16); fs.readSync(f, o, 0, 16, ou); return vraiType(o); }; let type, tmini = null; try { type = lire(mini); if (mini) tmini = lire(0); } finally { fs.closeSync(f); }
+      if (type === 'programme') throw new Refus(422, REFUS_PROGRAMME);
+      if (genre === 'image' && (!type.startsWith('image/') || (mini && !['image/webp', 'image/jpeg'].includes(tmini)))) throw new Refus(422, `« ${nom} » n’est pas une image lisible.`);
+      if (genre === 'voix' && !type.startsWith('audio/')) throw new Refus(422, 'Cet enregistrement n’est pas lisible.');
+      if (!db.prepare('SELECT 1 FROM groupes WHERE id=?').get(g.id)) throw new Refus(404, 'Ce groupe n’existe plus.');
+      fs.renameSync(tmp, chemin); db.exec('BEGIN');
+      try {
+        const n = Number(db.prepare('INSERT INTO messages (groupe,fiche,site,texte,cree) VALUES (?,(SELECT id FROM fiches WHERE id=?),?,?,?)').run(g.id, q.fiche?.id ?? null, q.fiche ? 0 : 1, texte, Date.now()).lastInsertRowid);
+        db.prepare('INSERT INTO pieces (id,message,groupe,genre,type,nom,taille,mini,tmini,duree,l,h,onde) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)').run(id, n, g.id, genre, genre === 'fichier' ? 'application/octet-stream' : type, nom, taille, mini, tmini,
+          genre === 'voix' ? nb('duree', 360000) : null, genre === 'image' ? nb('l', 20000) || null : null, genre === 'image' ? nb('h', 20000) || null : null, genre === 'voix' && /^\d{1,60}$/.test(u('onde')) ? u('onde') : null);
+        db.exec('COMMIT'); return n;
+      } catch (e) { db.exec('ROLLBACK'); fs.rmSync(chemin, { force: true }); throw e; }
+    } catch (e) {
+      fs.rmSync(tmp, { force: true }); if (e instanceof Refus) throw e; if (['ERR_STREAM_PREMATURE_CLOSE', 'ECONNRESET', 'ABORT_ERR'].includes(e.code)) throw new Refus(400, 'L’envoi a été coupé. Réessayez.'); throw e;
+    } finally { const n = envois.get(k) - 1; if (n > 0) envois.set(k, n); else envois.delete(k); }
+  }
+  function envoyerPiece(req, res, g, id, mini, url) {
+    const x = db.prepare('SELECT * FROM pieces WHERE id=? AND groupe=?').get(id, g.id); if (!x || (mini && !x.mini)) throw new Refus(404, 'Ce fichier a été effacé.');
+    const joint = !mini && (x.genre === 'fichier' || url.searchParams.has('telecharger')), sur = x.nom.normalize('NFD').replace(/[^\x20-\x7e]|["\\]/g, '');
+    envoyerFichier(req, res, { chemin: path.join(PIECES, String(g.id), x.id), debut: mini ? 0 : x.mini, taille: mini ? x.mini : x.taille - x.mini, type: mini ? x.tmini : x.type, etag: `"${x.id.slice(0, 16)}${mini ? 'm' : ''}"`, cache: 'private, max-age=604800, immutable, no-transform',
+      plus: { 'Content-Security-Policy': "default-src 'none'; sandbox", 'Content-Disposition': `${joint ? 'attachment' : 'inline'}; filename="${sur || 'fichier'}"; filename*=UTF-8''${encodeURIComponent(x.nom).replace(/['()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`)}` } });
+  }
+  const oterPiece = (g, message) => { const x = db.prepare('SELECT id FROM pieces WHERE message=? AND groupe=?').get(message, g.id); if (x) fs.rm(path.join(PIECES, String(g.id), x.id), { force: true }, () => {}); };
+  const modele = page.corps.toString('utf8').split(/\{\{(\w+)\}\}/);         // texte, nom, texte, nom…
   /** Page selon l'adresse et la connexion : titre et données déjà en place. */
   function composer(chemin, req) {
-    const carnet = lireCarnet(req), slug = /^\/g\/([a-z0-9-]{1,60})/.exec(chemin)?.[1], v = { titre: 'Annuaires de groupe', chapo: 'Les numéros et les e-mails de votre groupe, au même endroit.', page: 'accueil', h_patience: ' hidden', h_connexion: '', h_accueil: '' };
+    const carnet = lireCarnet(req), slug = /^\/g\/([a-z0-9-]{1,60})/.exec(chemin)?.[1], v = { titre: 'Annuaires de groupe', chapo: 'Les numéros et les e-mails de votre groupe, au même endroit.', page: 'accueil', h_patience: ' hidden', h_connexion: '', h_accueil: '', h_tutos: films.length ? '' : ' hidden' };
     let depart;
     if (/^\/admin/.test(chemin)) { const a = estSite(req); depart = a ? listeSite(a) : { acces: false }; Object.assign(v, { titre: 'Administration', chapo: 'Réservée à l’administrateur du site.', page: 'admin', h_patience: '', h_connexion: ' hidden', h_accueil: ' hidden' }); }
     else if (slug) {
@@ -202,28 +369,30 @@ function creer({ dossier, essai = false }) {
     v.depart = JSON.stringify(depart).replace(/</g, '\\u003c');
     return Buffer.from(modele.map((x, i) => (i % 2 ? (x === 'depart' ? v.depart : html(v[x])) : x)).join(''));
   }
-  for (const f of Object.values(fichiers)) {
+  function preparer(f) {
     f.etag = `"${sha(f.corps).slice(0, 20)}"`;
     if (!/font|octet/.test(f.type)) { f.br = zlib.brotliCompressSync(f.corps, { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 11 } }); f.gzip = zlib.gzipSync(f.corps, { level: 9 }); }
   }
+  Object.values(fichiers).forEach(preparer); chargerFilms();
 
   const entetes = {
     'X-Robots-Tag': 'noindex, nofollow, noarchive', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer', 'X-Frame-Options': 'DENY',
-    'Strict-Transport-Security': 'max-age=31536000', 'Permissions-Policy': 'camera=(), microphone=(), geolocation=()', 'Cross-Origin-Opener-Policy': 'same-origin', 'Cross-Origin-Resource-Policy': 'same-origin', 'X-Permitted-Cross-Domain-Policies': 'none',
-    'Content-Security-Policy': "default-src 'none'; script-src 'self' 'sha256-" + crypto.createHash('sha256').update(theme).digest('base64') + "'; style-src 'self'; font-src 'self'; img-src 'self' data:; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'; object-src 'none'; require-trusted-types-for 'script'; trusted-types 'none'",
+    'Strict-Transport-Security': 'max-age=31536000', 'Permissions-Policy': 'camera=(), microphone=(self), geolocation=()', 'Cross-Origin-Opener-Policy': 'same-origin', 'Cross-Origin-Resource-Policy': 'same-origin', 'X-Permitted-Cross-Domain-Policies': 'none',
+    'Content-Security-Policy': "default-src 'none'; script-src 'self' 'sha256-" + crypto.createHash('sha256').update(theme).digest('base64') + "'; style-src 'self'; font-src 'self'; img-src 'self' data:; media-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'; object-src 'none'; require-trusted-types-for 'script'; trusted-types 'none'",
   };
   const cookies = (req) => Object.fromEntries(String(req.headers.cookie || '').split(/;\s*/).map((c) => { const i = c.indexOf('='); return [c.slice(0, i), c.slice(i + 1)]; }));
   const cookie = (n, v, jours, strict) => `${n}=${v}; Path=/; HttpOnly; SameSite=${strict ? 'Strict' : 'Lax'}; Max-Age=${Math.round(jours * 86400)}${essai ? '' : '; Secure'}`;
   const adresse = (req) => String(req.headers['cf-connecting-ip'] || req.socket.remoteAddress || '-');
 
   class Refus extends Error { constructor(statut, message, plus) { super(message); this.statut = statut; this.plus = plus; } }
+  function memeOrigine(req) { let h; try { h = new URL(req.headers.origin).host; } catch { h = ''; } if (h !== req.headers.host) throw new Refus(403, 'Demande refusée.'); }
   function lireCorps(req) {
     if (!/^application\/json\b/.test(req.headers['content-type'] || '')) throw new Refus(415, 'Demande refusée.');
-    let h; try { h = new URL(req.headers.origin).host; } catch { h = ''; }
-    if (h !== req.headers.host) throw new Refus(403, 'Demande refusée.');
+    memeOrigine(req);
     return new Promise((ok, non) => {
-      let t = ''; req.setEncoding('utf8');
-      req.on('data', (d) => { t += d; if (t.length > 4096) { non(new Refus(413, 'Demande trop longue.')); req.destroy(); } });
+      let t = ''; req.setEncoding('utf8'); const trop = setTimeout(() => { non(new Refus(408, 'Demande trop lente.')); req.destroy(); }, 15000); req.on('close', () => clearTimeout(trop));
+      let plein = false;                                                // trop long : on répond, on jette la suite sans la garder, et on coupe après 2 s
+      req.on('data', (d) => { if (plein) return; t += d; if (t.length > 4096) { plein = true; t = ''; non(new Refus(413, 'Demande trop longue.')); setTimeout(() => req.destroy(), 2000).unref(); } });
       req.on('end', () => { try { const o = JSON.parse(t || '{}'); ok(o && typeof o === 'object' ? o : {}); } catch { non(new Refus(400, 'Demande illisible.')); } });
       req.on('error', non);
     });
@@ -246,7 +415,7 @@ function creer({ dossier, essai = false }) {
   const collator = new Intl.Collator('fr', { sensitivity: 'base', numeric: true });
   const combien = (g) => db.prepare('SELECT COUNT(*) n FROM fiches WHERE groupe=?').get(g.id).n;
   function toutes(g) {
-    const p = new Map(db.prepare('SELECT id, nom, prenom, gestionnaire FROM fiches WHERE groupe=?').all(g.id).map((x) => [x.id, { id: x.id, nom: x.nom, prenom: x.prenom, telephones: [], emails: [], ...(x.gestionnaire ? { gestionnaire: true } : {}) }]));
+    const p = new Map(db.prepare('SELECT f.id, f.nom, f.prenom, f.gestionnaire, p.marque photo FROM fiches f LEFT JOIN photos p ON p.fiche=f.id WHERE f.groupe=?').all(g.id).map((x) => [x.id, { id: x.id, nom: x.nom, prenom: x.prenom, telephones: [], emails: [], ...(x.gestionnaire ? { gestionnaire: true } : {}), ...(x.photo ? { photo: x.photo } : {}) }]));
     for (const j of db.prepare('SELECT * FROM coord WHERE groupe=? ORDER BY rang').all(g.id)) if (j.genre === 't') p.get(j.fiche)?.telephones.push({ numero: j.valeur, affiche: afficherTelephone(j.valeur) }); else p.get(j.fiche)?.emails.push(j.valeur);
     return [...p.values()].sort((a, b) => collator.compare(a.nom, b.nom) || collator.compare(a.prenom, b.prenom));
   }
@@ -265,10 +434,10 @@ function creer({ dossier, essai = false }) {
   function etat(g, q) {
     if (!q.acces) return { acces: false };
     return { acces: true, groupe: { slug: g.slug, nom: g.nom, detail: g.detail }, admin: q.admin, ...(q.site ? { site: true } : {}), ...(q.createur ? { createur: true } : {}), ...(q.nomme ? { nomme: true } : {}),
-      moi: q.fiche?.id ?? null, ...(q.fiche && autresFiches(q.fiche).length ? { ailleurs: autresFiches(q.fiche).length } : {}), ...(!q.fiche && q.ailleurs ? { reprise: q.ailleurs } : {}), contacts: toutes(g), invitation: cleInvitation(g) };
+      moi: q.fiche?.id ?? null, ...(q.fiche && autresFiches(q.fiche).length ? { ailleurs: autresFiches(q.fiche).length } : {}), ...(!q.fiche && q.ailleurs ? { reprise: q.ailleurs } : {}), contacts: toutes(g), infos: infos(g), invitation: cleInvitation(g) };
   }
   function nouvelleErreurNom(g, id = 0) { const x = parNom.get(cleNom(g.nom)); return x && x.id !== id ? 'Un groupe porte déjà ce nom. Ajoutez une précision, par exemple l’année.' : null; }
-  function supprimerGroupe(g) { db.prepare('DELETE FROM groupes WHERE id=?').run(g.id); }
+  function supprimerGroupe(g) { db.prepare('DELETE FROM groupes WHERE id=?').run(g.id); fs.rm(path.join(PIECES, String(g.id)), { recursive: true, force: true }, () => {}); }
   /** Vérifie le code personnel d'une fiche, avec blocage après plusieurs erreurs. */
   async function exigerCode(p, code, ip, champ) {
     const k = `${ip}|${p?.id ?? '-'}`, tous = `f${p?.id ?? '-'}`;
@@ -293,7 +462,7 @@ function creer({ dossier, essai = false }) {
     const json = (o, statut = 200, plus = {}) => { res.writeHead(statut, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', ...plus }); res.end(JSON.stringify(o)); };
     const m = req.method, p = url.pathname, ip = adresse(req), carnet = lireCarnet(req);
     if (!['GET', 'POST', 'PUT', 'DELETE'].includes(m)) throw new Refus(405, 'Demande refusée.');
-    const corps = m === 'GET' ? {} : await lireCorps(req);
+    const corps = m === 'GET' || (m === 'POST' && /^\/api\/g\/[a-z0-9-]{1,60}\/pieces$/.test(p)) || (m === 'PUT' && /^\/api\/g\/[a-z0-9-]{1,60}\/photo$/.test(p)) ? {} : await lireCorps(req);      // une pièce jointe est lue au fil de l'eau, plus loin
 
     /** Mot de passe du groupe ou de gestion : renvoie le rôle, bloque après plusieurs erreurs. Même réponse si le groupe n'existe pas. */
     async function verifierEntree(g, mdp, invitation) {
@@ -403,7 +572,7 @@ function creer({ dossier, essai = false }) {
         const { lastInsertRowid } = db.prepare('INSERT INTO fiches (groupe,nom,prenom,code,marque,cree,modifie,gestionnaire) VALUES (?,?,?,?,?,?,?,?)').run(g.id, f.nom, f.prenom, code, marqueNeuve(), t, t, q.createur ? 1 : 0);
         poserValeurs(g, lastInsertRowid, f); return lastInsertRowid;
       });
-      return rendre(avecFiche(carnet, g, parId.get(id, g.id)), 201);
+      gensChanges(g.id); return rendre(avecFiche(carnet, g, parId.get(id, g.id)), 201);
     }
     if (m === 'POST' && a === '/verifier') {                            // formulaire en étapes : mêmes contrôles, rien n'est enregistré
       const { f, erreurs } = verifier(corps), c = refuserCode(corps.nouveauCode, f), d = doublons(g, f, 0);
@@ -427,14 +596,91 @@ function creer({ dossier, essai = false }) {
       const id = transaction(() => {
         const lien = source.lien || marqueNeuve(), t = Date.now(); if (!source.lien) db.prepare('UPDATE fiches SET lien=? WHERE id=?').run(lien, source.id);
         const { lastInsertRowid } = db.prepare('INSERT INTO fiches (groupe,nom,prenom,code,marque,cree,modifie,gestionnaire,lien) VALUES (?,?,?,?,?,?,?,?,?)').run(g.id, source.nom, source.prenom, source.code, marqueNeuve(), t, t, q.createur ? 1 : 0, lien);
-        poserValeurs(g, lastInsertRowid, f); return lastInsertRowid;
+        db.prepare('INSERT INTO photos (fiche,type,marque,corps) SELECT ?,type,marque,corps FROM photos WHERE fiche=?').run(lastInsertRowid, source.id); poserValeurs(g, lastInsertRowid, f); return lastInsertRowid;
       });
-      return rendre(avecFiche(carnet, g, parId.get(id, g.id)), 201);
+      gensChanges(g.id); return rendre(avecFiche(carnet, g, parId.get(id, g.id)), 201);
     }
     if (m === 'POST' && a === '/gerer') {                                // gestionnaire nommé : ouvre son rôle avec son code personnel
       if (!q.nomme) throw new Refus(403, 'Cette action est réservée.');
       await exigerCode(q.fiche, corps.codeActuel, ip, 'codeActuel');
       return rendre(avecGestion(carnet, g));
+    }
+
+    // ---- discussion : lire pour tous les membres, écrire avec sa fiche (le nom affiché est toujours le vrai)
+    if (m === 'GET' && a === '/messages') { const avant = Number(/^\d{1,15}$/.exec(url.searchParams.get('avant') || '')?.[0]); return json({ ...messages(g, avant), ...(avant ? {} : { infos: infos(g), vus: vus(g) }) }); }
+    if (m === 'GET' && a === '/infos') return json({ infos: infos(g) });
+    if (m === 'GET' && a === '/gens') return json({ contacts: toutes(g) });
+    if (m === 'POST' && a === '/infos/vues') {                         // qui a vu une info ; son auteur n'est pas compté
+      if (!q.fiche) throw new Refus(403, 'Ajoutez votre fiche d’abord.');
+      const vues = (Array.isArray(corps.infos) ? corps.infos : []).filter(Number.isSafeInteger).slice(0, 50).filter((id) => db.prepare('INSERT OR IGNORE INTO vus_infos (info,fiche,quand) SELECT id,?,? FROM infos WHERE id=? AND groupe=? AND fiche IS NOT ?').run(q.fiche.id, Date.now(), id, g.id, q.fiche.id).changes);
+      if (vues.length) diffuser(g, 'infovues', { fiche: q.fiche.id, infos: vues }); return json({ ok: true });
+    }
+    if (m === 'PUT' && a === '/photo') {                               // sa photo de profil, la même dans tous ses groupes
+      if (!q.fiche) throw new Refus(403, 'Ajoutez votre fiche d’abord.'); const k = `p${q.fiche.id}`; if (vite.bloque(k)) throw new Refus(429, 'Trop de changements d’un coup. Attendez quelques secondes.'); vite.noter(k);
+      const x = await lirePortrait(req), marque = crypto.randomBytes(8).toString('hex'), siennes = [q.fiche, ...autresFiches(q.fiche)].filter((p1) => parId.get(p1.id, p1.groupe));
+      transaction(() => { for (const p1 of siennes) db.prepare('INSERT INTO photos (fiche,type,marque,corps) VALUES (?,?,?,?) ON CONFLICT(fiche) DO UPDATE SET type=excluded.type, marque=excluded.marque, corps=excluded.corps').run(p1.id, x.type, marque, x.corps); }); siennes.forEach((p1) => gensChanges(p1.groupe)); return json({ contacts: toutes(g) });
+    }
+    const po = /^\/photo\/(\d{1,15})$/.exec(a), sujet = po && parId.get(Number(po[1]), g.id);
+    if (po && m === 'GET') {
+      const x = sujet && db.prepare('SELECT * FROM photos WHERE fiche=?').get(sujet.id); if (!x) throw new Refus(404, 'Pas de photo.');
+      res.writeHead(200, { 'Content-Type': x.type, 'Content-Length': x.corps.length, 'Cache-Control': url.searchParams.get('v') === x.marque ? 'private, max-age=31536000, immutable, no-transform' : 'private, no-store', 'Content-Security-Policy': "default-src 'none'; sandbox", 'Content-Disposition': 'inline' }); return res.end(x.corps);
+    }
+    if (po && m === 'DELETE') {                                          // la sienne partout ; un gestionnaire peut retirer celle d'un membre de son groupe
+      if (!sujet) throw new Refus(404, 'Cette fiche n’existe plus.'); const mienne = q.fiche?.id === sujet.id; if (!mienne && !q.admin) throw new Refus(403, 'Cette action est réservée.');
+      const l = mienne ? [sujet, ...autresFiches(sujet)] : [sujet]; for (const p1 of l) { db.prepare('DELETE FROM photos WHERE fiche=?').run(p1.id); gensChanges(p1.groupe); } return json({ contacts: toutes(g) });
+    }
+    if (m === 'GET' && a === '/direct') return relier(req, res, g, ip);
+    if (m === 'POST' && a === '/messages') {
+      if (!q.fiche && !q.site) throw new Refus(403, 'Ajoutez votre fiche pour participer à la discussion.');
+      const t = nettoyerTexte(corps.texte), k = q.fiche ? `f${q.fiche.id}` : `s${site.id}`;
+      if (!t) throw new Refus(422, 'Écrivez un message.');
+      if (t.length > LONG) throw new Refus(422, `Ce message est trop long : ${LONG} caractères au plus.`);
+      if (vite.bloque(k) || beaucoup.bloque(k)) throw new Refus(429, 'Trop de messages d’un coup. Attendez quelques secondes.');
+      vite.noter(k); beaucoup.noter(k);
+      const id = Number(db.prepare('INSERT INTO messages (groupe,fiche,site,texte,cree) VALUES (?,?,?,?,?)').run(g.id, q.fiche?.id ?? null, q.fiche ? 0 : 1, t, Date.now()).lastInsertRowid);
+      db.prepare('DELETE FROM messages WHERE groupe=? AND id<=(SELECT id FROM messages WHERE groupe=? ORDER BY id DESC LIMIT 1 OFFSET ?) AND id NOT IN (SELECT message FROM pieces WHERE groupe=?)').run(g.id, g.id, GARDES, g.id);
+      const o = enMessage(db.prepare(`${LIRE} AND m.id=?`).get(g.id, id)); diffuser(g, 'message', o); if (q.fiche) noterVu(g, q.fiche.id, id); return json(o, 201);
+    }
+    if (m === 'POST' && a === '/pieces') {
+      const id = await recevoirPiece(req, g, q, site, url), o = enMessage(db.prepare(`${LIRE} AND m.id=?`).get(g.id, id)); diffuser(g, 'message', o); if (q.fiche) noterVu(g, q.fiche.id, id); return json(o, 201);
+    }
+    if (m === 'GET' && a === '/pieces') {                              // onglet « Fichiers » : tout ce qui a été envoyé, le plus récent d'abord
+      const u = url.searchParams, entier = (n) => Number(/^\d{1,15}$/.exec(u.get(n) || '')?.[0]) || 0, genre = u.get('genre'), de = entier('de'), mots = simplifier(String(u.get('q') || '').slice(0, 80)).split(/\s+/).filter(Boolean).slice(0, 6);
+      const ou = [], v = []; if (de) { ou.push('m.fiche=?'); v.push(de); } for (const x of mots) { ou.push("simple(p.nom || ' ' || COALESCE(m.texte,'')) LIKE ? ESCAPE '!'"); v.push(`%${x.replace(/[!%_]/g, '!$&')}%`); }
+      const cond = ou.map((x) => ` AND ${x}`).join(''), un = ['image', 'voix', 'fichier'].includes(genre);
+      const l = db.prepare(`${LIRE} AND p.id IS NOT NULL AND m.id<?${cond}${un ? ' AND p.genre=?' : ''} ORDER BY m.id DESC LIMIT ?`).all(g.id, entier('avant') || Number.MAX_SAFE_INTEGER, ...v, ...(un ? [genre] : []), PAGE + 1);
+      const combien = Object.fromEntries(db.prepare(`SELECT p.genre, COUNT(*) n FROM pieces p JOIN messages m ON m.id=p.message WHERE p.groupe=?${cond} GROUP BY p.genre`).all(g.id, ...v).map((x) => [x.genre, x.n]));
+      const auteurs = db.prepare('SELECT f.id, f.nom, f.prenom, COUNT(*) n FROM pieces p JOIN messages m ON m.id=p.message JOIN fiches f ON f.id=m.fiche WHERE p.groupe=? GROUP BY f.id ORDER BY f.nom, f.prenom').all(g.id);
+      return json({ pieces: l.slice(0, PAGE).map(enMessage), reste: l.length > PAGE, combien, auteurs });
+    }
+    const pj = /^\/pieces\/([0-9a-f]{32})(\/mini)?$/.exec(a); if (pj && m === 'GET') return envoyerPiece(req, res, g, pj[1], !!pj[2], url);
+    if (m === 'POST' && a === '/vu') {                                 // seul un message qui existe dans ce groupe peut être marqué
+      const o = q.fiche && Number.isSafeInteger(corps.message) && db.prepare('SELECT MAX(id) id FROM messages WHERE groupe=? AND id<=?').get(g.id, corps.message);
+      if (o?.id) noterVu(g, q.fiche.id, o.id); return json({ ok: !!o?.id });
+    }
+    if (m === 'POST' && a === '/ecrit') {                              // « Soa écrit… » : transmis aux pages ouvertes, jamais enregistré
+      const k = q.fiche && `f${q.fiche.id}`, autres = [...liaisons].filter((l) => l.groupe === g.id && l.req.headers.cookie !== req.headers.cookie).length;
+      if (k && !signes.bloque(k)) { signes.noter(k); diffuser(g, 'ecrit', { fiche: q.fiche.id, prenom: q.fiche.prenom, ...(corps.voix === true ? { voix: true } : {}) }); }
+      return json({ autres });
+    }
+    const re = /^\/messages\/(\d{1,15})\/reaction$/.exec(a);
+    if (re && m === 'PUT') {
+      if (!q.fiche) throw new Refus(403, 'Enregistrez-vous dans le groupe pour réagir.');
+      const id = db.prepare('SELECT id FROM messages WHERE id=? AND groupe=?').get(Number(re[1]), g.id)?.id, k = `r${q.fiche.id}`; if (!id) throw new Refus(404, 'Ce message a été effacé.');
+      if (corps.genre && !REACTIONS.includes(corps.genre)) throw new Refus(422, 'Cette réaction n’existe pas.'); if (reagir.bloque(k)) throw new Refus(429, 'Trop de réactions d’un coup. Attendez une minute.'); reagir.noter(k);
+      if (corps.genre) db.prepare('INSERT INTO reactions (message,fiche,genre,cree) VALUES (?,?,?,?) ON CONFLICT(message,fiche) DO UPDATE SET genre=excluded.genre').run(id, q.fiche.id, corps.genre, Date.now()); else db.prepare('DELETE FROM reactions WHERE message=? AND fiche=?').run(id, q.fiche.id);
+      const o = { id, reactions: reactions(id) }; diffuser(g, 'reaction', o); return json(o);
+    }
+    const w = /^\/messages\/(\d{1,15})$/.exec(a);
+    if (w && (m === 'DELETE' || m === 'PUT')) {                          // chacun modifie ou efface ses propres messages ; personne ne touche à ceux des autres, pas même un gestionnaire
+      const o = db.prepare('SELECT * FROM messages WHERE id=? AND groupe=?').get(Number(w[1]), g.id), sien = o && (o.site ? !!q.site : !!q.fiche && o.fiche === q.fiche.id);
+      if (o && !sien) throw new Refus(403, `Vous pouvez ${m === 'PUT' ? 'modifier' : 'effacer'} seulement vos messages.`);
+      if (m === 'DELETE') { if (o) { oterPiece(g, o.id); db.prepare('DELETE FROM messages WHERE id=?').run(o.id); diffuser(g, 'efface', { id: o.id }); } return json({ ok: true }); }
+      if (!o) throw new Refus(404, 'Ce message a été effacé.');
+      const t = nettoyerTexte(corps.texte), k = `m${o.fiche || 's'}`; if (!t && !db.prepare('SELECT 1 FROM pieces WHERE message=?').get(o.id)) throw new Refus(422, 'Écrivez un message.');
+      if (t.length > LONG) throw new Refus(422, `Ce message est trop long : ${LONG} caractères au plus.`); if (vite.bloque(k)) throw new Refus(429, 'Trop de changements d’un coup. Attendez quelques secondes.'); vite.noter(k);
+      if (t !== o.texte) db.prepare('UPDATE messages SET texte=?, modifie=? WHERE id=?').run(t, Date.now(), o.id);
+      const n = enMessage(db.prepare(`${LIRE} AND m.id=?`).get(g.id, o.id)); if (t !== o.texte) diffuser(g, 'modifie', n); return json(n);
     }
 
     const x = /^\/fiche\/(\d{1,9})(\/code)?$/.exec(a);
@@ -460,7 +706,7 @@ function creer({ dossier, essai = false }) {
       }
       if (m === 'DELETE') {
         if (!q.admin) await exigerCode(p0, corps.codeActuel, ip, 'codeActuel');
-        db.prepare('DELETE FROM fiches WHERE id=?').run(p0.id);
+        db.prepare('DELETE FROM fiches WHERE id=?').run(p0.id); gensChanges(g.id);
         if (!mienne) return rendre(carnet);
         // la personne garde l'accès à la liste sur cet appareil : elle reste du groupe
         const c = avecFiche(carnet, g, null); return rendre(q.admin ? c : avecRole(c, g, 'm'));
@@ -472,7 +718,7 @@ function creer({ dossier, essai = false }) {
       // ses autres groupes : seulement avec son code personnel, jamais par un gestionnaire
       if (q.admin && corps.partout === true && corps.codeActuel) await exigerCode(p0, corps.codeActuel, ip, 'codeActuel');
       const autres = corps.partout === true && corps.codeActuel ? autresFiches(p0).filter((p1) => !Object.keys(doublons({ id: p1.groupe }, f, p1.id)).length) : [];
-      transaction(() => { for (const p1 of [p0, ...autres]) { db.prepare('UPDATE fiches SET nom=?,prenom=?,modifie=? WHERE id=?').run(f.nom, f.prenom, Date.now(), p1.id); poserValeurs({ id: p1.groupe }, p1.id, f); } });
+      transaction(() => { for (const p1 of [p0, ...autres]) { db.prepare('UPDATE fiches SET nom=?,prenom=?,modifie=? WHERE id=?').run(f.nom, f.prenom, Date.now(), p1.id); poserValeurs({ id: p1.groupe }, p1.id, f); gensChanges(p1.groupe); } });
       return rendre(mienne ? avecFiche(carnet, g, parId.get(p0.id, g.id)) : carnet);
     }
 
@@ -481,8 +727,24 @@ function creer({ dossier, essai = false }) {
     const y = /^\/gestionnaires\/(\d{1,9})$/.exec(a);
     if (y && ['PUT', 'DELETE'].includes(m)) {
       const p1 = parId.get(Number(y[1]), g.id); if (!p1) throw new Refus(404, 'Cette fiche n’existe plus.');
-      db.prepare('UPDATE fiches SET gestionnaire=? WHERE id=?').run(m === 'PUT' ? 1 : 0, p1.id);
+      db.prepare('UPDATE fiches SET gestionnaire=? WHERE id=?').run(m === 'PUT' ? 1 : 0, p1.id); gensChanges(g.id);
       return rendre(carnet);
+    }
+    const z = /^\/infos(?:\/(\d{1,9}))?$/.exec(a);                      // infos importantes : ici, l'accès de gestionnaire est déjà exigé
+    if (z) {
+      const ancienne = z[1] && db.prepare('SELECT * FROM infos WHERE id=? AND groupe=?').get(Number(z[1]), g.id);
+      if (z[1] ? !['PUT', 'DELETE'].includes(m) : m !== 'POST') throw new Refus(404, 'Introuvable.');
+      if (z[1] && !ancienne) throw new Refus(404, 'Cette information n’existe plus.');
+      if (m === 'DELETE') db.prepare('DELETE FROM infos WHERE id=?').run(ancienne.id);
+      else {
+        const i = verifierInfo(corps), t = Date.now();
+        if (ancienne) { db.prepare('UPDATE infos SET titre=?, texte=?, modifie=? WHERE id=?').run(i.titre, i.texte, t, ancienne.id); if (i.titre !== ancienne.titre || i.texte !== ancienne.texte) db.prepare('DELETE FROM vus_infos WHERE info=?').run(ancienne.id); }      // texte changé : à relire par tous
+        else {
+          if (infos(g).length >= 50) throw new Refus(422, 'Il y a déjà 50 informations. Supprimez les plus anciennes.');
+          db.prepare('INSERT INTO infos (groupe,fiche,titre,texte,cree,modifie) VALUES (?,?,?,?,?,?)').run(g.id, q.fiche?.id ?? null, i.titre, i.texte, t, t);
+        }
+      }
+      diffuser(g, 'infos', {}); return rendre(carnet, m === 'POST' ? 201 : 200);
     }
     if (m === 'PUT' && a === '/reglages') {
       const { g: n, erreurs } = verifierGroupe(corps), e = { ...erreurs }, pris = !e.nom && nouvelleErreurNom(n, g.id), change = !!lisserMdp(corps.motdepasse), c = change ? mdpFaible(corps.motdepasse, [n.nom]) : null;
@@ -516,12 +778,13 @@ function creer({ dossier, essai = false }) {
         res.writeHead(301, { Location: `https://${req.headers.host}${url.pathname}${url.search}`, 'Cache-Control': 'no-store' }); return res.end();
       }
       if (url.pathname.startsWith('/api/')) {
-        const ip = adresse(req); if (debit.bloque(ip)) throw new Refus(429, 'Trop de demandes. Attendez une minute.');
-        debit.noter(ip); return await api(req, res, url);
+        const ip = adresse(req), limite = /\/(ecrit|vu|pieces\/\w+(\/mini)?)$/.test(url.pathname) ? debitSignes : debit; if (limite.bloque(ip)) throw new Refus(429, 'Trop de demandes. Attendez une minute.');     // une classe entière partage souvent la même adresse
+        limite.noter(ip); return await api(req, res, url);
       }
       if (!['GET', 'HEAD'].includes(req.method)) throw new Refus(405, 'Demande refusée.');
       if (url.pathname === '/robots.txt') { res.writeHead(200, { 'Content-Type': 'text/plain' }); return res.end('User-agent: *\nDisallow: /\n'); }
-      if (url.pathname === '/sante') { db.prepare('SELECT 1').get(); res.writeHead(200, { 'Content-Type': 'text/plain', 'Cache-Control': 'no-store' }); return res.end('ok'); }
+      if (url.pathname === '/sante') { db.prepare('SELECT 1').get(); res.writeHead(200, { 'Content-Type': 'text/plain', 'Cache-Control': 'no-store' }); return res.end(url.searchParams.has('qui') ? `ok ${process.env.NOEUD || 'a'}` : 'ok'); }
+      chargerFilms();
       const accepte = String(req.headers['accept-encoding'] || ''), gardee = (e) => String(req.headers['if-none-match'] || '').replace(/^W\//, '') === e;
       if (['/', '/admin', '/admin/'].includes(url.pathname) || /^\/g\/[a-z0-9-]{1,60}\/?$/.test(url.pathname)) {
         const ip = adresse(req); if (debit.bloque(ip)) throw new Refus(429, 'Trop de demandes. Attendez une minute.'); debit.noter(ip);
@@ -531,7 +794,8 @@ function creer({ dossier, essai = false }) {
         res.writeHead(200, { ...cache, 'Content-Type': 'text/html; charset=utf-8', 'Content-Length': envoi.length, ...(br ? { 'Content-Encoding': 'br' } : {}) });
         return res.end(req.method === 'HEAD' ? undefined : envoi);
       }
-      const f = fichiers[url.pathname];
+      if (Object.hasOwn(videos, url.pathname)) return envoyerFichier(req, res, { ...videos[url.pathname], cache: url.searchParams.has('v') ? 'public, max-age=31536000, immutable, no-transform' : 'no-cache, no-transform' });
+      const f = Object.hasOwn(fichiers, url.pathname) ? fichiers[url.pathname] : null;
       if (!f) { res.writeHead(302, { Location: '/', 'Cache-Control': 'no-store' }); return res.end(); }
       const cache = { ETag: f.etag, Vary: 'Accept-Encoding', 'Cache-Control': url.searchParams.get('v') === version ? 'public, max-age=31536000, immutable, no-transform' : 'no-cache, no-transform' };
       if (gardee(f.etag)) { res.writeHead(304, cache); return res.end(); }
@@ -553,10 +817,10 @@ function creer({ dossier, essai = false }) {
     fs.rmSync(f, { force: true }); db.prepare('VACUUM INTO ?').run(f);
     for (const n of fs.readdirSync(d).filter((x) => /^annuaire-[\d-]+\.db$/.test(x)).sort().slice(0, -30)) fs.rmSync(path.join(d, n));
     // un groupe resté sans aucune fiche pendant 30 jours est effacé (jamais le premier)
-    db.prepare('DELETE FROM groupes WHERE cree<? AND id<>? AND NOT EXISTS (SELECT 1 FROM fiches WHERE groupe=groupes.id)').run(Date.now() - 30 * JOUR, Number(reg('principal') || 0));
+    db.prepare('DELETE FROM groupes WHERE cree<? AND id<>? AND NOT EXISTS (SELECT 1 FROM fiches WHERE groupe=groupes.id) AND NOT EXISTS (SELECT 1 FROM messages WHERE groupe=groupes.id)').run(Date.now() - 30 * JOUR, Number(reg('principal') || 0));
     return f;
   }
-  return { poserSite: async (nom, mdp) => { const e = await empreinte(mdp); db.prepare('INSERT INTO admins (identifiant,mot,cree) VALUES (?,?,?) ON CONFLICT(identifiant) DO UPDATE SET mot=excluded.mot').run(nom.toLowerCase(), e, Date.now()); }, repondre, db, reg, sauvegarder, principal, nouveauCode, poserGestion: async (g, c) => db.prepare('UPDATE groupes SET gestion=? WHERE id=?').run(await empreinte(lisserMdp(c)), g.id), choisirPrincipal: (slug) => poserReg.run('principal', String(parSlug.get(slug).id)) };
+  return { fermer: () => { ecrireVus(); for (const l of liaisons) l.res.end(); }, ecrireVus, debloquer: () => { for (const l of [vite, beaucoup, parHeure, reagir]) l.vider(); }, liaisons, poserSite: async (nom, mdp) => { const e = await empreinte(mdp); db.prepare('INSERT INTO admins (identifiant,mot,cree) VALUES (?,?,?) ON CONFLICT(identifiant) DO UPDATE SET mot=excluded.mot').run(nom.toLowerCase(), e, Date.now()); }, repondre, db, reg, sauvegarder, principal, nouveauCode, poserGestion: async (g, c) => db.prepare('UPDATE groupes SET gestion=? WHERE id=?').run(await empreinte(lisserMdp(c)), g.id), choisirPrincipal: (slug) => poserReg.run('principal', String(parSlug.get(slug).id)) };
 }
 
 module.exports = { creer, telephone, afficherTelephone, verifier, refuserCode, mdpFaible, verifierGroupe, slugDe };
@@ -576,8 +840,9 @@ if (require.main === module) {
     app.poserGestion(g, c).then(() => { console.log(`mot de passe du gestionnaire enregistré : ${g.nom}`); process.exit(0); }); return;
   }
   const port = Number(process.env.PORT || 80);
-  for (const h of ['127.0.0.1', '::1']) http.createServer({ requestTimeout: 15000, headersTimeout: 10000, keepAliveTimeout: 125000 }, app.repondre).listen(port, h);
+  for (const h of ['127.0.0.1', '::1']) http.createServer({ requestTimeout: 900000, headersTimeout: 10000, keepAliveTimeout: 125000 }, app.repondre).listen(port, h);
   const copie = () => { try { app.sauvegarder(); } catch (e) { process.stderr.write(`[sauvegarde] ${e.message}\n`); } };
   copie(); setInterval(copie, JOUR / 4);
+  process.on('SIGTERM', () => { app.fermer(); process.exit(0); });
   console.log(`annuaires de groupe : port ${port}`);
 }

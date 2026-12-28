@@ -19,7 +19,7 @@
   function annoncer(t) { clearTimeout(minuterie); $('annonce').textContent = t; minuterie = setTimeout(() => { $('annonce').textContent = ''; }, 5000); }
   async function demander(methode, url, corps) {
     let r;
-    try { r = await fetch(url, methode === 'GET' ? { cache: 'no-store' } : { method: methode, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(corps || {}) }); }
+    try { r = await fetch(url, methode === 'GET' ? { cache: 'no-store' } : { method: methode, headers: { 'Content-Type': corps instanceof Blob ? 'application/octet-stream' : 'application/json' }, body: corps instanceof Blob ? corps : JSON.stringify(corps || {}) }); }
     catch (e) { throw Object.assign(new Error('Pas de connexion internet. Réessayez dans un instant.'), { reseau: true }); }
     const d = await r.json().catch(() => ({ message: 'Le site ne répond pas correctement. Réessayez dans un instant.' }));
     if (!r.ok) throw Object.assign(new Error(d.message), { statut: r.status, erreurs: d.erreurs });
@@ -39,6 +39,7 @@
 
   // ---- fenêtres --------------------------------------------------------------------
   document.addEventListener('click', (e) => e.target.closest?.('[data-fermer]')?.closest('dialog').close());
+  $('a-propos').addEventListener('click', () => $('propos').showModal());
   document.querySelectorAll('dialog:not(.feuille)').forEach((d) => {        // un formulaire en feuille ne se ferme pas par un clic à côté
     d.addEventListener('mousedown', (e) => { const r = d.getBoundingClientRect(); if (e.target === d && (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom)) d.close(); });
   });
@@ -132,12 +133,19 @@
   const plat = (t) => t.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
   const initiales = (c) => ([...c.nom][0] + [...c.prenom][0]).toLocaleUpperCase('fr');
   function agir(href, icone, texte, precis, classe = '', dehors = false) { return el('a', { class: `agir ${classe}`.trim(), href, 'aria-label': precis, title: precis, ...(dehors ? { target: '_blank', rel: 'noopener noreferrer' } : {}) }, pictogramme(icone), texte); }
+  // portrait : la photo de profil, sinon les initiales
+  const parFiche = (id) => (etat.contacts || []).find((c) => c.id === id);
+  function habiller(p, c) {
+    const v = c?.photo ? `${G}/photo/${c.id}?v=${c.photo}` : ''; if ((p.dataset.vue || '') === v && p.firstChild) return; p.dataset.vue = v; p.classList.toggle('photographie', !!v);
+    p.replaceChildren(v ? el('img', { src: v, alt: '', width: 40, height: 40, decoding: 'async', draggable: 'false' }) : c ? initiales(c) : '');
+  }
+  function pastille(c, id) { const p = el('span', { class: 'pastille', 'aria-hidden': 'true', 'data-fiche': id || c?.id || false }); p.style.setProperty('--c', id || c?.id ? `var(--c${(id || c.id) % 6})` : 'var(--texte-3)'); habiller(p, c); return p; }
   function agirCopier(v, quoi) { const b = bouton('agir souris', 'Copier', () => copier(v, `${quoi} copié${quoi === 'Adresse' ? 'e' : ''} : ${v}`), 'i-copier'); b.title = `Copier ${v}`; b.setAttribute('aria-label', `Copier ${v}`); return b; }
   function ligne(c) {
     const mienne = c.id === etat.moi, nom = `${c.nom} ${c.prenom}`;
-    const p = el('span', { class: 'pastille', 'aria-hidden': 'true' }, initiales(c)); p.style.setProperty('--c', `var(--c${c.id % 6})`);
+    const p = pastille(c);
     const tr = el('tr', { role: 'row', class: mienne ? 'moi' : false },
-      el('td', { role: 'cell' }, el('div', { class: 'personne' }, p, el('div', { class: 'nom' }, `${c.nom} `, el('span', {}, c.prenom), ...(mienne ? [el('small', {}, 'Vous')] : []), ...(c.gestionnaire ? [role()] : [])))),
+      el('td', { role: 'cell' }, el('div', { class: 'personne' }, p, el('div', { class: 'nom' }, `${c.nom} `, el('span', {}, c.prenom), ...(mienne ? [el('small', {}, 'Vous')] : []), ...(c.gestionnaire ? [role()] : []), el('span', { class: 'cache en-ligne', 'data-de': c.id, hidden: true }, ' en ligne')))),
       el('td', { role: 'cell' }, ...c.telephones.map((t) => el('div', { class: 'coord' }, el('span', {}, t.affiche), el('div', { class: 'gestes' },
         agir(`tel:${t.numero}`, 'i-tel', 'Appeler', `Appeler ${nom} au ${t.affiche}`, 'toucher'), agir(`https://wa.me/${t.numero.slice(1)}`, 'i-wa', 'WhatsApp', `Écrire à ${nom} sur WhatsApp au ${t.affiche}`, '', true), agirCopier(t.affiche, 'Numéro'))))),
       el('td', { role: 'cell' }, ...c.emails.map((m) => el('div', { class: 'coord' }, el('span', {}, m), el('div', { class: 'gestes' }, agir(`mailto:${m}`, 'i-mail', 'Écrire', `Écrire à ${nom} : ${m}`), agirCopier(m, 'Adresse'))))));
@@ -151,9 +159,10 @@
     $('compte').textContent = mots.length ? (vus.length > 1 ? `${vus.length} personnes trouvées` : vus.length ? '1 personne trouvée' : 'Personne trouvée') : n === 1 ? '1 personne dans la liste' : `${n} personnes dans la liste`;
     if (mots.length && !vus.length) $('compte').textContent = 'Aucun résultat';
     if (!n) $('compte').textContent = 'La liste est vide';
+    $('compte').classList.toggle('cache', !mots.length); $('bord').hidden = !!mots.length || !n;
     liste.classList.toggle('admin', !!etat.admin); liste.hidden = !vus.length; $('vide').hidden = !!vus.length; $('vide-effacer').hidden = !mots.length;
     $('vide-texte').textContent = n ? `Personne ne correspond à « ${cherche} ».` : 'Ajoutez votre fiche, puis invitez les autres membres.';
-    $('liste').replaceChildren(...vus.map(ligne));
+    $('liste').replaceChildren(...vus.map(ligne)); marquerPresents();
   }
   const role = (t = 'Gestionnaire') => el('span', { class: 'role' }, t);
   function afficher(e) {
@@ -164,19 +173,20 @@
     $('corps').hidden = !e.acces; $('gerer').hidden = !e.admin && !e.nomme; $('quitter').hidden = !e.acces; $('vers-accueil').hidden = false;
     if (e.site) { $('vers-accueil').href = '/admin'; $('vers-accueil').textContent = 'Administration'; $('quitter').hidden = true; }
     if (e.acces) {
-      document.title = `${e.groupe.nom}, annuaire`; $('titre').textContent = e.groupe.nom;
+      $('titre').textContent = e.groupe.nom;
       $('chapo').replaceChildren(e.groupe.detail || 'Annuaire privé du groupe', ...(e.admin || e.nomme ? [role(e.site ? 'Administrateur' : 'Gestionnaire')] : [])); $('exporter').href = `${G}/export.csv`; $('exporter').hidden = vide;
     }
     if (moi) {
       const plusDe = (l, mot) => (l.length > 1 ? `${l.length} ${mot}s` : l[0]);
-      $('mf-nom').textContent = `${moi.nom} ${moi.prenom}`; $('mf-detail').textContent = `${plusDe(moi.telephones.map((t) => t.affiche), 'numéro')}, ${plusDe(moi.emails, 'adresse')}`;
+      const mp = $('mf-pastille'); mp.style.setProperty('--c', `var(--c${moi.id % 6})`); habiller(mp, moi); $('mf-nom').textContent = `${moi.nom} ${moi.prenom}`; $('mf-detail').textContent = `${plusDe(moi.telephones.map((t) => t.affiche), 'numéro')}, ${plusDe(moi.emails, 'adresse')}`;
     }
     if (e.acces) {
       $('ge-wa').href = versWhatsApp(e.groupe, e.invitation); $('ge-moi').hidden = !e.createur; $('ge-fin').hidden = !e.createur;
       const r = e.reprise; $('iv-texte').textContent = r ? `Vous avez déjà une fiche dans ${r.groupe} : inutile de tout réécrire.` : 'Nom, numéros et e-mails : cela prend une minute.';
       $('ajouter').replaceChildren(...(r ? ['Reprendre ma fiche'] : [pictogramme('i-plus'), 'Ajouter ma fiche'])); $('deja').textContent = r ? 'Écrire une nouvelle fiche' : 'J’ai déjà une fiche';
     }
-    if (e.acces) lister(); else $('liste').replaceChildren();
+    if (e.acces) { document.title = `${e.groupe.nom}, annuaire`; lister(); } else $('liste').replaceChildren();
+    discuter(e.acces);
   }
   function perdu(e) {                       // accès fermé entre-temps : retour à la connexion
     if (e.statut !== 401) return false;
@@ -265,7 +275,7 @@
     $('ed-titre').textContent = mienne ? 'Modifier ma fiche' : `Modifier la fiche de ${c.prenom}`;
     edForm.reset(); $('ed-nom').value = c.nom; $('ed-prenom').value = c.prenom; edTel.poser(c.telephones.map((t) => t.affiche)); edMail.poser(c.emails); montrerErreurs(edForm);
     const liee = mienne && etat.ailleurs; zonePartout.hidden = !liee; partout.checked = true; zonePartout.lastChild.textContent = liee > 1 ? `Mettre aussi à jour mes fiches dans mes ${liee} autres groupes` : 'Mettre aussi à jour ma fiche dans mon autre groupe';
-    zoneCode.hidden = !!etat.admin && !liee; zoneCode.querySelector('label').textContent = etat.admin ? 'Votre code personnel, pour mettre à jour vos autres groupes' : 'Votre code personnel, pour enregistrer'; $('ed-oubli').hidden = !etat.admin || mienne;
+    zoneCode.hidden = !!etat.admin && !liee; zoneCode.querySelector('label').textContent = etat.admin ? 'Votre code personnel, pour mettre à jour vos autres groupes' : 'Votre code personnel, pour enregistrer'; $('ed-oubli').hidden = !etat.admin || mienne; $('ed-code-perso').hidden = !mienne;
     $('ed-supprimer').textContent = mienne ? 'Supprimer ma fiche' : 'Supprimer cette fiche'; $('edition').showModal(); $('edition').scrollTop = 0;
   }
   envoi(edForm, async () => {
@@ -287,6 +297,7 @@
   });
   $('mf-modifier').addEventListener('click', () => editer(etat.contacts.find((c) => c.id === etat.moi)));
   const champsCode = auBesoin(() => { $('cp-form').querySelector('.champs').append(champCode('codeActuel', 'cp-actuel', 'Code actuel', '', false), champCode('nouveauCode', 'cp-neuf', 'Nouveau code', 'Au moins 6 caractères.', true)); return () => {}; });
+  $('ed-code-perso').addEventListener('click', () => { $('edition').close(); $('mf-code').click(); });
   $('mf-code').addEventListener('click', () => { champsCode(); $('cp-form').reset(); montrerErreurs($('cp-form')); $('code-perso').showModal(); $('cp-actuel').focus(); });
   envoi($('cp-form'), async () => {
     try { afficher(await demander('PUT', `${G}/fiche/${etat.moi}/code`, { codeActuel: $('cp-actuel').value, nouveauCode: $('cp-neuf').value })); $('code-perso').close(); $('cp-form').reset(); annoncer('Code personnel changé.'); }
@@ -305,7 +316,7 @@
   const viderGestion = () => { champsGestion(); for (const f of ['ge-reglages', 'ge-motdepasse', 'ge-supprimer']) { $(f).reset(); montrerErreurs($(f)); } $('ge-nom').value = etat.groupe.nom; $('ge-detail').value = etat.groupe.detail; };
   const champsActiver = auBesoin(() => { champsDe('ac-form').append(champCode('codeActuel', 'ac-code', 'Votre code personnel', '', false)); return () => {}; });
   envoi($('ac-form'), async () => {
-    try { afficher(await demander('POST', `${G}/gerer`, { codeActuel: $('ac-code').value })); $('activer').close(); $('ac-form').reset(); ouvrirGestion(); }
+    try { afficher(await demander('POST', `${G}/gerer`, { codeActuel: $('ac-code').value })); $('activer').close(); $('ac-form').reset(); ensuite(); }
     catch (e) { if (!perdu(e)) montrerErreurs($('ac-form'), e); }
   });
   function montrerNommes() {
@@ -322,7 +333,10 @@
     const e = await tenter(() => demander('PUT', `${G}/gestionnaires/${c.id}`)); if (e) { afficher(e); montrerNommes(); annoncer(`${c.prenom} est gestionnaire.`); }
   });
   $('inviter').addEventListener('click', () => $('invitation').showModal());
-  $('gerer').addEventListener('click', () => { if (etat.admin) { ouvrirGestion(); return; } champsActiver(); $('ac-form').reset(); montrerErreurs($('ac-form')); $('activer').showModal(); $('ac-code').focus(); });
+  let ensuite = () => {};
+  /** Fait l'action tout de suite, ou après le code personnel si le rôle de gestionnaire n'est pas encore ouvert sur cet appareil. */
+  function enGestion(faire) { if (etat.admin) { faire(); return; } ensuite = faire; champsActiver(); $('ac-form').reset(); montrerErreurs($('ac-form')); $('activer').showModal(); $('ac-code').focus(); }
+  $('gerer').addEventListener('click', () => enGestion(ouvrirGestion));
   function ouvrirGestion() { viderGestion(); montrerNommes(); $('gestion').querySelectorAll('details').forEach((d) => { d.open = false; }); $('gestion').showModal(); $('gestion').scrollTop = 0; }
   $('ge-inviter').addEventListener('click', () => copier(texteInvitation(etat.groupe, etat.invitation), 'Invitation copiée. Collez-la dans votre groupe.'));
   envoi($('ge-reglages'), async () => {
@@ -399,6 +413,471 @@
     catch (e) { if (!perdu(e)) montrerErreurs($('cs-ajouter'), e); }
   });
 
+  // ---- infos importantes : les gestionnaires écrivent, tout le monde lit ---------------------------
+  const CLE_VUES = `annuaire-infos-${slug}`; let vuesIci = 0, neuves = new Set(), infoEditee = null;
+  const vues = () => { try { return Math.max(vuesIci, Number(localStorage.getItem(CLE_VUES)) || 0); } catch (e) { return vuesIci; } };
+  const dateInfo = (t) => `${nomJour(t).replace(/^(Aujourd|Hier)/, (x) => x.toLowerCase()).replace(/^(?=\p{Lu})/u, 'le ').replace(/^le (\p{Lu})/u, (x) => x.toLowerCase())} à ${heure.format(t)}`;
+  function carteInfo(i) {
+    const outils = etat.admin || etat.nomme ? [el('div', { class: 'actions' }, bouton('bouton', 'Modifier', () => enGestion(() => editerInfo(i)), 'i-crayon'), bouton('lien danger', 'Supprimer', () => enGestion(() => supprimerInfo(i))))] : [];
+    outils[0]?.querySelectorAll('button').forEach((b) => b.setAttribute('aria-label', `${b.textContent} : ${i.titre}`));
+    return el('article', { class: neuves.has(i.id) ? 'neuve' : false, 'data-id': i.id }, el('h3', {}, i.titre, ...(neuves.has(i.id) ? [el('span', { class: 'role' }, 'Nouveau')] : [])), el('p', { class: 'texte' }, ...corpsDe(i.texte)),
+      el('p', { class: 'signe' }, `Publié par ${i.par} ${dateInfo(i.date)}${i.modifie > i.date ? `, modifié ${dateInfo(i.modifie)}` : ''}`), lecteursDe(i), ...outils);
+  }
+  /** Qui a vu l'info : les portraits seuls, avec l'insigne des gestionnaires et le point vert ; un toucher montre les noms. */
+  function lecteursDe(i) {
+    const l = (i.vus || []).map(parFiche).filter(Boolean), z = el('div', { class: 'lecteurs', hidden: !l.length }), au = matchMedia('(max-width:560px)').matches ? 7 : 18, nomDe = (c) => `${c.prenom} ${c.nom}${c.gestionnaire ? ', gestionnaire' : ''}`; if (!l.length) return z;
+    const noms = el('p', { class: 'noms', hidden: true }, l.map(nomDe).join(' ; ')), b = bouton('rang', '', () => { noms.hidden = !noms.hidden; b.setAttribute('aria-expanded', String(!noms.hidden)); });
+    b.setAttribute('aria-label', `Vue par ${l.length} ${l.length > 1 ? 'personnes' : 'personne'}`); b.setAttribute('aria-expanded', 'false');
+    b.append(pictogramme('i-oeil'), ...l.slice(0, l.length > au + 1 ? au : l.length).map((c) => { const p = pastille(c); if (fil.presents.has(c.id)) p.classList.add('la'); const s = el('span', { class: 'lecteur', title: nomDe(c) }, p); if (c.gestionnaire) s.append(el('span', { class: 'insigne' }, pictogramme('r-bravo'))); return s; }), ...(l.length > au + 1 ? [el('span', { class: 'plusieurs' }, `+${l.length - au}`)] : []));
+    z.append(b, noms); return z;
+  }
+  const dites = new Set();
+  function direInfosVues() {
+    if (onglet !== 'infos' || document.hidden || !etat.moi) return; const l = (etat.infos || []).filter((i) => i.fiche !== etat.moi && !i.vus.includes(etat.moi) && !dites.has(`${i.id}.${i.modifie}`)); if (!l.length) return;
+    l.forEach((i) => dites.add(`${i.id}.${i.modifie}`)); demander('POST', `${G}/infos/vues`, { infos: l.map((i) => i.id) }).catch(() => l.forEach((i) => dites.delete(`${i.id}.${i.modifie}`)));
+  }
+  function recevoirInfosVues({ fiche, infos }) { for (const i of etat.infos || []) if (infos.includes(i.id) && !i.vus.includes(fiche)) { i.vus.push(fiche); $('infos').querySelector(`[data-id="${i.id}"] .lecteurs`)?.replaceWith(lecteursDe(i)); } }
+  /** Fiches, rôles ou photos changés par quelqu'un : la liste et les portraits suivent, sans toucher à ce qui est en train d'être écrit. */
+  function recevoirGens(contacts) {
+    if (!etat.acces) return; etat.contacts = contacts; const moi = parFiche(etat.moi); lister(); marquerPresents(); if (moi) habiller($('mf-pastille'), moi);
+    for (const p of document.querySelectorAll('.pastille[data-fiche]')) { const c = parFiche(Number(p.dataset.fiche)); if (c && !p.closest('.mien')) habiller(p, c); } for (const i of etat.infos || []) $('infos').querySelector(`[data-id="${i.id}"] .lecteurs`)?.replaceWith(lecteursDe(i));
+  }
+  function dessinerInfos() {
+    const l = etat.infos || [], pasLues = l.filter((i) => i.modifie > vues());
+    if (onglet === 'infos' && !document.hidden) { pasLues.forEach((i) => neuves.add(i.id)); if (l.length) { vuesIci = Math.max(...l.map((i) => i.modifie)); try { localStorage.setItem(CLE_VUES, String(vuesIci)); } catch (e) { /* stockage refusé */ } } }
+    const n = onglet === 'infos' ? 0 : pasLues.length, gere = !!(etat.admin || etat.nomme);
+    $('nouvelles').hidden = !n; $('nouvelles').replaceChildren(...(n ? [n > 9 ? '9+' : String(n), el('span', { class: 'cache' }, n > 1 ? ' nouvelles' : ' nouvelle')] : []));
+    $('alerte').hidden = !n; if (n) $('al-titre').textContent = pasLues[0].titre;
+    ajuster(); $('info-ajouter').hidden = !gere; $('infos').replaceChildren(...l.map(carteInfo)); $('infos').hidden = !l.length; $('infos-vide').hidden = !!l.length;
+    $('infos-vide').textContent = gere ? 'Aucune info pour l’instant. Publiez ici ce que tout le groupe doit savoir : dates, salles, documents.' : 'Aucune info pour l’instant. Celles des gestionnaires s’afficheront ici.'; direInfosVues();
+  }
+  // ---- photo de profil : choisie, cadrée et réduite ici ; seul le carré final part au serveur
+  const pr = { i: null, x: 0, y: 0, z: 1 };
+  function ouvrirProfil() {
+    pr.i?.close(); pr.i = null; const moi = parFiche(etat.moi), a = $('pr-actuelle'); a.style.setProperty('--c', `var(--c${moi.id % 6})`); habiller(a, moi); $('pr-retirer').hidden = !moi.photo; $('pr-erreur').textContent = ''; montrerCadrage(); if (!$('profil').open) $('profil').showModal();
+  }
+  function montrerCadrage() {
+    const oui = !!pr.i, moi = parFiche(etat.moi); $('pr-toile').hidden = $('pr-zone-zoom').hidden = $('pr-valider').hidden = !oui; $('pr-actuelle').hidden = oui; $('pr-choisir').lastElementChild.textContent = oui || moi?.photo ? 'Choisir une autre photo' : 'Choisir une photo'; if (oui) $('pr-retirer').hidden = true;
+    $('pr-aide').textContent = oui ? 'Glissez la photo pour la cadrer.' : `Visible par les membres de ${etat.ailleurs ? 'vos groupes' : 'ce groupe'} seulement.`;
+  }
+  function cadrer(toile) { const c = pr.i.width < pr.i.height ? pr.i.width : pr.i.height, k = c / pr.z, b = (v, max) => Math.max(k / 2, Math.min(max - k / 2, v)); pr.x = b(pr.x, pr.i.width); pr.y = b(pr.y, pr.i.height); const d = toile.getContext('2d'); d.imageSmoothingQuality = 'high'; d.fillStyle = '#fff'; d.fillRect(0, 0, toile.width, toile.height); d.drawImage(pr.i, pr.x - k / 2, pr.y - k / 2, k, k, 0, 0, toile.width, toile.height); return k; }
+  $('mf-photo').addEventListener('click', ouvrirProfil); $('pr-choisir').addEventListener('click', () => $('pr-fichier').click()); $('profil').addEventListener('close', () => { pr.i?.close(); pr.i = null; });
+  $('pr-fichier').addEventListener('change', async () => {
+    const f = $('pr-fichier').files[0]; $('pr-fichier').value = ''; if (!f) return; $('pr-erreur').textContent = '';
+    try { const i = await createImageBitmap(f); pr.i?.close(); Object.assign(pr, { i, x: i.width / 2, y: i.height / 2, z: 1 }); $('pr-zoom').value = 1; montrerCadrage(); cadrer($('pr-toile')); $('pr-valider').focus(); } catch (e) { $('pr-erreur').textContent = 'Cette image n’est pas lisible. Essayez une photo JPEG ou PNG.'; }
+  });
+  $('pr-zoom').addEventListener('input', () => { pr.z = Number($('pr-zoom').value); cadrer($('pr-toile')); });
+  { const t = $('pr-toile'); let tenu = null; const bouger = (dx, dy) => { const k = Math.min(pr.i.width, pr.i.height) / pr.z / t.clientWidth; pr.x -= dx * k; pr.y -= dy * k; cadrer(t); };
+    t.addEventListener('pointerdown', (e) => { tenu = [e.clientX, e.clientY]; t.setPointerCapture(e.pointerId); }); t.addEventListener('pointermove', (e) => { if (!tenu || !pr.i) return; bouger(e.clientX - tenu[0], e.clientY - tenu[1]); tenu = [e.clientX, e.clientY]; }); for (const n of ['pointerup', 'pointercancel']) t.addEventListener(n, () => { tenu = null; });
+    t.addEventListener('keydown', (e) => { const v = { ArrowLeft: [12, 0], ArrowRight: [-12, 0], ArrowUp: [0, 12], ArrowDown: [0, -12] }[e.key]; if (v && pr.i) { e.preventDefault(); bouger(...v); } }); }
+  $('pr-valider').addEventListener('click', async () => {
+    const b = $('pr-valider'), t = document.createElement('canvas'); t.width = t.height = 256; cadrer(t); b.disabled = true; $('pr-erreur').textContent = '';
+    try { const r = await demander('PUT', `${G}/photo`, await enOctets(t, .85)); recevoirGens(r.contacts); $('profil').close(); annoncer('Photo enregistrée.'); } catch (e) { if (!perdu(e)) $('pr-erreur').textContent = e.message; } finally { b.disabled = false; }
+  });
+  $('pr-retirer').addEventListener('click', async () => { const r = await tenter(() => demander('DELETE', `${G}/photo/${etat.moi}`)); if (r) { recevoirGens(r.contacts); $('profil').close(); annoncer('Photo retirée.'); } });
+  function editerInfo(i) {
+    infoEditee = i || null; $('if-form').reset(); montrerErreurs($('if-form')); $('if-titre').textContent = i ? 'Modifier l’info' : 'Publier une info importante'; $('if-valider').textContent = i ? 'Enregistrer' : 'Publier';
+    if (i) { $('if-nom').value = i.titre; $('if-texte').value = i.texte; } $('info').showModal(); $('if-nom').focus();
+  }
+  async function supprimerInfo(i) {
+    if (!await confirmer('Supprimer cette info ?', `« ${i.titre} » disparaît pour tout le groupe.`, 'Supprimer')) return;
+    const e = await tenter(() => demander('DELETE', `${G}/infos/${i.id}`)); if (e) { afficher(e); annoncer('Info supprimée.'); }
+  }
+  envoi($('if-form'), async () => {
+    const i = infoEditee;
+    try { const e = await demander(i ? 'PUT' : 'POST', i ? `${G}/infos/${i.id}` : `${G}/infos`, { titre: $('if-nom').value, texte: $('if-texte').value }); vuesIci = Math.max(vues(), ...e.infos.map((x) => x.modifie)); $('info').close(); afficher(e); annoncer(i ? 'Info enregistrée.' : 'Info publiée.'); }
+    catch (e) { if (!perdu(e)) montrerErreurs($('if-form'), e); }
+  });
+  $('info-ajouter').addEventListener('click', () => enGestion(() => editerInfo())); $('al-lire').addEventListener('click', () => montrerOnglet('infos', true));
+
+  // ---- discussion du groupe -------------------------------------------------------------------
+  const fil = { messages: [], reste: false, direct: null, essai: 0, ouverte: false, charge: false, attente: [], ecrivent: new Map(), bas: true, vus: new Map(), presents: new Set(), moi: null }, CLE_LU = `annuaire-lu-${slug}`;
+  let luIci = 0; const lu = () => { try { return Math.max(luIci, Number(localStorage.getItem(CLE_LU)) || 0); } catch (e) { return luIci; } };
+  const mouvement = () => (matchMedia('(prefers-reduced-motion:reduce)').matches ? 'auto' : 'smooth');
+  const auPremier = (o) => { let f; return { format: (d) => (f ||= new Intl.DateTimeFormat('fr', o)).format(d) }; };      // préparés au premier message seulement : 30 ms de moins au démarrage, 100 sur un téléphone lent
+  const heure = auPremier({ hour: '2-digit', minute: '2-digit' }), jourLong = auPremier({ weekday: 'long', day: 'numeric', month: 'long' });
+  const jourDe = (t) => new Date(t).toDateString();
+  function nomJour(t) { const j = jourDe(t); return j === jourDe(Date.now()) ? 'Aujourd’hui' : j === jourDe(Date.now() - 864e5) ? 'Hier' : jourLong.format(t).replace(/^./, (x) => x.toUpperCase()); }
+  /** Texte d'un message : seules les adresses https deviennent des liens. Jamais de HTML. */
+  function corpsDe(t) {
+    return t.split(/(https?:\/\/[^\s<>"]+[^\s<>".,;:!?)\]])/).map((x, i) => (i % 2 ? el('a', { href: x, target: '_blank', rel: 'noopener noreferrer nofollow' }, x) : x));
+  }
+  function bulle(m, avant) {
+    const mien = m.id < 0 || (!!m.fiche && m.fiche === etat.moi), suite = avant && jourDe(avant.date) === jourDe(m.date) && avant.fiche === m.fiche && avant.nom === m.nom && m.date - avant.date < 3e5, nom = `${m.nom} ${m.prenom}`.trim();
+    const p = pastille(mien ? null : m.fiche ? parFiche(m.fiche) || { ...m, id: m.fiche } : null, m.fiche); if (!mien && !m.fiche) p.textContent = m.nom[0]; if (fil.presents.has(m.fiche)) { p.classList.add('la'); p.title = 'En ligne'; }
+    const pied = m.id < 0 ? el('div', { class: 'quand' }, 'Envoi…') : el('div', { class: 'quand', 'aria-live': 'off' }, el('time', { datetime: new Date(m.date).toISOString(), title: `${nomJour(m.date)} à ${heure.format(m.date)}` }, heure.format(m.date)));
+    if (m.modifie) pied.append(el('span', { class: 'modifie' }, 'modifié'));
+    if (m.id > 0 && (mien || (m.site && etat.site))) { const b = bouton('plus', '', () => menuMessage(b, m), 'i-plus-points'); b.title = 'Modifier ou effacer'; b.setAttribute('aria-label', `Modifier ou effacer votre message de ${heure.format(m.date)}`); b.setAttribute('aria-expanded', 'false'); pied.append(b); }
+    if (m.id > 0) { pied.children[0].after(marqueVu(m)); pied.append(marqueReactions(m)); if (etat.moi) pied.append(boutonReagir(m)); const plus = pied.querySelector('.plus'); if (plus) pied.append(plus); }
+    const li = el('li', { class: `${mien ? 'mien' : ''}${suite ? ' suite' : ''}`.trim() || false, 'data-id': m.id }, ...(mien ? [] : [p]),
+      el('div', { class: `message${m.piece ? ` avec-${m.piece.genre}` : ''}` }, el('b', { class: mien || suite ? 'cache' : 'qui' }, mien ? 'Vous' : nom), ...(m.piece ? [montrerPiece(m, mien ? 'vous' : nom)] : []), ...(m.texte ? [el('p', {}, ...corpsDe(m.texte))] : []), pied));
+    return avant && jourDe(avant.date) === jourDe(m.date) ? [li] : [el('li', { class: 'jour' }, nomJour(m.date)), li];
+  }
+  // ---- photos, vocaux et fichiers dans la discussion
+  const POIDS = 15 * 1048576, minutes = (ms) => { const n = Math.max(0, Math.round(ms / 1000)); return `${Math.floor(n / 60)}:${String(n % 60).padStart(2, '0')}`; };
+  const poids = (n) => (n < 1000 ? `${n} octets` : n < 1e6 ? `${Math.round(n / 1000)} Ko` : `${(n / 1e6).toFixed(1).replace('.', ',')} Mo`), adressePiece = (x, plus = '') => `${G}/pieces/${x.id}${plus}`;
+  function montrerPiece(m, qui) {
+    const x = m.piece, avance = m.id < 0 ? el('span', { class: 'avance' }, el('i')) : null;
+    if (x.genre === 'image') {
+      const l = x.l || 4, h = x.h || 3, cadre = m.id < 0 ? el('span', { class: 'photo' }, x.dessin, avance) : bouton('photo', '', () => agrandir(m, qui)); cadre.style.setProperty('--l', l); cadre.style.setProperty('--h', h);
+      if (m.id > 0) { cadre.setAttribute('aria-label', `Agrandir la photo de ${qui}`); cadre.append(el('img', { src: adressePiece(x, x.mini ? '/mini' : ''), width: l, height: h, alt: '', loading: 'lazy', decoding: 'async' })); } return cadre;
+    }
+    if (x.genre === 'voix') { if (m.id < 0) return el('div', { class: 'son' }, el('span', { class: 'jouer' }, pictogramme('i-micro')), onde(x.onde), el('span', { class: 'temps' }, minutes(x.duree)), avance); if (!lecteurs.has(x.id)) lecteurs.set(x.id, lecteur(m, qui)); return lecteurs.get(x.id); }
+    const dedans = [pictogramme('i-fichier'), el('span', {}, el('b', {}, x.nom), el('span', { class: 'poids' }, poids(x.taille)))];
+    return m.id < 0 ? el('span', { class: 'fichier' }, ...dedans, avance) : el('a', { class: 'fichier', href: adressePiece(x), download: x.nom, title: 'Télécharger' }, ...dedans, pictogramme('i-telecharger'));
+  }
+  function agrandir(m, qui) {
+    const x = m.piece, i = $('vi-image'); i.src = adressePiece(x); i.alt = m.texte || `Photo de ${qui}`; i.style.setProperty('--l', x.l || 4); i.style.setProperty('--h', x.h || 3); if (x.l) { i.width = x.l; i.height = x.h; }
+    $('vi-qui').textContent = `${qui === 'vous' ? 'Vous' : qui}, ${nomJour(m.date).toLowerCase()} à ${heure.format(m.date)}`; $('vi-telecharger').href = adressePiece(x, '?telecharger'); $('visionneuse').showModal();
+  }
+  $('visionneuse').addEventListener('click', (e) => { if (e.target === e.currentTarget) e.currentTarget.close(); }); $('visionneuse').addEventListener('close', () => $('vi-image').removeAttribute('src'));
+  // onglet « Fichiers » : tout ce qui a été envoyé, à télécharger
+  const envoyees = { l: [], reste: false, genre: '', combien: {}, auteurs: [], tour: 0 };
+  const FILTRES = [['', 'Tout'], ['fichier', 'Documents'], ['image', 'Photos'], ['voix', 'Vocaux']];
+  function lignePiece(m) {
+    const x = m.piece, qui = m.fiche === etat.moi && etat.moi ? 'vous' : `${m.prenom.split(' ')[0]} ${m.nom}`.trim(), nom = x.genre === 'voix' ? `Message vocal, ${minutes(x.duree)}` : x.nom; let devant;
+    if (x.genre === 'image') { devant = bouton('vignette', '', () => agrandir(m, qui)); devant.setAttribute('aria-label', `Voir ${x.nom}`); devant.append(el('img', { src: adressePiece(x, x.mini ? '/mini' : ''), alt: '', width: 48, height: 48, loading: 'lazy', decoding: 'async' })); } else devant = el('span', { class: 'vignette' }, pictogramme(x.genre === 'voix' ? 'i-micro' : 'i-fichier'));
+    return el('li', {}, devant, el('div', { class: 'quoi' }, el('b', {}, nom), el('span', {}, `${poids(x.taille)}, par ${qui}, ${nomJour(m.date).toLowerCase()} à ${heure.format(m.date)}`)), el('a', { class: 'bouton', href: adressePiece(x, '?telecharger'), download: x.nom, title: 'Télécharger', 'aria-label': `Télécharger ${nom}` }, pictogramme('i-telecharger'), el('span', {}, 'Télécharger')));
+  }
+  const filtrees = () => !!(envoyees.genre || $('pi-de').value || $('pi-cherche').value.trim());
+  function dessinerPieces() {
+    const n = Object.values(envoyees.combien).reduce((x, y) => x + y, 0), choisi = $('pi-de').value, vide = !envoyees.l.length; $('tri').hidden = !n && !filtrees();
+    $('filtres').replaceChildren(...FILTRES.map(([g, t]) => { const b = bouton('filtre', `${t} `, () => { envoyees.genre = g; chargerPieces(true).then(() => $('filtres').querySelector('[aria-pressed=true]')?.focus()); }); b.append(el('span', {}, g ? envoyees.combien[g] || 0 : n)); b.setAttribute('aria-pressed', String(g === envoyees.genre)); return b; }));
+    $('pi-de').replaceChildren(el('option', { value: '' }, 'Tous'), ...envoyees.auteurs.map((x) => el('option', { value: x.id }, x.id === etat.moi ? 'Moi' : `${x.prenom} ${x.nom}`))); $('pi-de').value = envoyees.auteurs.some((x) => String(x.id) === choisi) ? choisi : '';
+    $('pieces').replaceChildren(...envoyees.l.map(lignePiece)); $('pieces').hidden = vide; $('pi-suite').hidden = !envoyees.reste; $('pi-vide').hidden = !vide; $('pi-tout').hidden = !(vide && filtrees()); $('pi-vide').textContent = filtrees() ? 'Aucun fichier ne correspond.' : 'Aucun fichier pour l’instant. Envoyez une photo ou un document depuis la discussion.';
+  }
+  async function chargerPieces(debut) {
+    const p = new URLSearchParams(), q = $('pi-cherche').value.trim(), tour = ++envoyees.tour; if (envoyees.genre) p.set('genre', envoyees.genre); if (q) p.set('q', q); if ($('pi-de').value) p.set('de', $('pi-de').value); if (!debut && envoyees.l.length) p.set('avant', envoyees.l.at(-1).id);
+    const r = await tenter(() => demander('GET', `${G}/pieces?${p}`)); if (!r || tour !== envoyees.tour) return;      // seule la dernière demande compte
+    envoyees.l = debut ? r.pieces : [...envoyees.l, ...r.pieces]; envoyees.reste = r.reste; envoyees.combien = r.combien; envoyees.auteurs = r.auteurs; dessinerPieces();
+  }
+  let piTic = 0; $('pi-cherche').addEventListener('input', () => { clearTimeout(piTic); piTic = setTimeout(() => chargerPieces(true), 220); }); $('pi-de').addEventListener('change', () => chargerPieces(true));
+  $('pi-tout').addEventListener('click', () => { envoyees.genre = ''; $('pi-cherche').value = ''; $('pi-de').value = ''; chargerPieces(true).then(() => $('pi-cherche').focus()); });
+  $('pi-suite').addEventListener('click', () => chargerPieces(false));
+  let piecesTic = 0; const piecesAJour = () => { if (onglet === 'fichiers') { clearTimeout(piecesTic); piecesTic = setTimeout(() => chargerPieces(true), 400); } };
+  // un seul son à la fois ; le lecteur garde sa place quand la discussion est redessinée
+  const lecteurs = new Map(); let audio = null, joue = null;
+  function onde(v) { const n = (v || '3'.repeat(32)).split('').map(Number), s = document.createElementNS('http://www.w3.org/2000/svg', 'svg'), p = document.createElementNS('http://www.w3.org/2000/svg', 'path'); s.setAttribute('viewBox', `0 0 ${n.length * 4} 24`); s.setAttribute('preserveAspectRatio', 'none'); s.setAttribute('aria-hidden', 'true'); s.setAttribute('class', 'onde'); p.setAttribute('d', n.map((x, i) => `M${i * 4 + 2} ${11 - x}v${2 + x * 2}`).join('')); s.append(p); return s; }
+  function lecteur(m, qui) {
+    const x = m.piece, b = bouton('jouer', '', () => ecouter(l)), c = el('input', { type: 'range', min: 0, max: 1000, value: 0, 'aria-label': 'Position dans le message vocal' }), t = el('span', { class: 'temps' }, minutes(x.duree)), fait = onde(x.onde); fait.classList.add('fait');
+    const l = { x, qui, b, c, t, boite: el('div', { class: 'son' }, b, el('span', { class: 'piste' }, onde(x.onde), fait, c), t), ou: 0 }; etatLecteur(l, false);
+    c.addEventListener('input', () => { l.ou = c.value / 1000 * x.duree; placer(l); if (joue === l && audio.readyState) audio.currentTime = l.ou / 1000; }); return l.boite;
+  }
+  function etatLecteur(l, oui) { l.b.replaceChildren(pictogramme(oui ? 'i-pause' : 'i-jouer')); l.b.setAttribute('aria-label', oui ? 'Mettre en pause' : `Écouter le message vocal de ${l.qui}, ${minutes(l.x.duree)}`); l.boite.classList.toggle('joue', oui); }
+  function placer(l) { const f = Math.min(1, l.ou / (l.x.duree || 1)); l.c.value = Math.round(f * 1000); l.c.setAttribute('aria-valuetext', `${minutes(l.ou)} sur ${minutes(l.x.duree)}`); l.boite.style.setProperty('--fait', `${(f * 100).toFixed(1)}%`); l.t.textContent = minutes(l.ou ? l.ou : l.x.duree); }
+  function ecouter(l) {
+    if (!audio) {
+      audio = new Audio(); audio.preload = 'auto'; let image = 0; const suivre = () => { if (!joue || audio.paused) return; joue.ou = audio.currentTime * 1000; placer(joue); image = requestAnimationFrame(suivre); };
+      audio.addEventListener('playing', () => { cancelAnimationFrame(image); etatLecteur(joue, true); suivre(); }); audio.addEventListener('pause', () => { if (joue) etatLecteur(joue, false); });
+      audio.addEventListener('ended', () => { if (joue) { joue.ou = 0; placer(joue); etatLecteur(joue, false); } }); audio.addEventListener('error', () => { if (!joue || !audio.src) return; etatLecteur(joue, false); joue = null; annoncer('Ce message vocal ne peut pas être lu sur cet appareil.'); });
+    }
+    if (joue === l && !audio.paused) { audio.pause(); return; }
+    if (joue !== l) { if (joue) etatLecteur(joue, false); joue = l; audio.src = adressePiece(l.x); }
+    const ou = l.ou / 1000; if (Math.abs(audio.currentTime - ou) > .3) { if (audio.readyState) audio.currentTime = ou; else audio.addEventListener('loadedmetadata', () => { audio.currentTime = ou; }, { once: true }); }
+    audio.play().catch(() => {});
+  }
+
+  /** Point vert des membres en ligne, dans la liste et dans la discussion. */
+  function marquerPresents() {
+    for (const p of document.querySelectorAll('.pastille[data-fiche]')) { const oui = fil.presents.has(Number(p.dataset.fiche)); if (p.classList.contains('la') === oui) continue; p.classList.toggle('la', oui); if (oui) p.title = 'En ligne'; else p.removeAttribute('title'); }
+    for (const e of document.querySelectorAll('.en-ligne[data-de]')) e.hidden = !fil.presents.has(Number(e.dataset.de));
+    const c = etat.contacts || [], g = c.filter((x) => x.gestionnaire).length;      // petit tableau de bord
+    $('bo-membres').textContent = c.length; $('bo-membres-nom').textContent = c.length > 1 ? 'Membres' : 'Membre'; $('bo-ligne').textContent = c.filter((x) => fil.presents.has(x.id)).length; $('bo-gere').hidden = !g; $('bo-gerants').textContent = g; $('bo-gerants-nom').textContent = g > 1 ? 'Gestionnaires' : 'Gestionnaire';
+  }
+  // « vu » : l'œil et le nombre de personnes ; au survol, au clavier ou au toucher, leurs noms
+  const vuPar = (m) => [...fil.vus.values()].filter((v) => v.message >= m.id && v.fiche !== m.fiche && v.fiche !== etat.moi);
+  function marqueVu(m) {
+    const b = el('button', { class: 'vu', type: 'button', 'aria-describedby': 'vu-bulle' }, pictogramme('i-oeil'), el('span')); poserVu(b, m);
+    ecouterBulle(b, m); return b;
+  }
+  function ecouterBulle(b, m) {
+    b.addEventListener('pointerenter', (e) => { if (e.pointerType === 'mouse') montrerVu(b, m); }); b.addEventListener('pointerleave', (e) => { if (e.pointerType === 'mouse') cacherVu(160); });
+    b.addEventListener('focus', () => { if (b.matches(':focus-visible')) montrerVu(b, m); }); b.addEventListener('blur', () => cacherVu(0)); b.addEventListener('click', () => montrerVu(b, m));
+  }
+  function poserVu(b, m) { const n = vuPar(m).length; if (b.hidden === !n && b.lastChild.textContent === String(n)) return; b.hidden = !n; b.lastChild.textContent = n; b.setAttribute('aria-label', `Vu par ${n} ${n > 1 ? 'personnes' : 'personne'}`); }
+  let vuOuvert = null, vuFin = 0;
+  /** Place une petite fenêtre au-dessus d'un bouton (ou dessous s'il n'y a pas la place), toujours entière à l'écran. */
+  function placerPres(t, b) { const r = b.getBoundingClientRect(), c = t.getBoundingClientRect(), haut = r.top - c.height - 6; t.style.left = `${Math.round(Math.max(10, Math.min(innerWidth - c.width - 10, r.left + r.width / 2 - c.width / 2)))}px`; t.style.top = `${Math.round(haut > 8 ? haut : r.bottom + 6)}px`; }
+  /** Le fil bouge (défilement, clavier du téléphone) : la petite fenêtre suit son bouton, et se ferme s'il sort de l'écran. */
+  function suivreAncres() { const z = $('fil-zone').getBoundingClientRect(); for (const [o, t, fermer] of [[vuOuvert?.[0], 'vu-bulle', () => cacherVu(0)], [choisi?.b, 'menu-message', fermerMenuMessage], [reagit?.b, 'choix-reaction', fermerReactions]]) { if (!o) continue; const r = o.getBoundingClientRect(); if (o.isConnected && r.bottom > z.top + 8 && r.top < z.bottom - 8) placerPres($(t), o); else fermer(); } }
+  window.addEventListener('resize', suivreAncres);
+  // ses propres messages : modifier ou effacer
+  let choisi = null, enReprise = null;
+  function menuMessage(b, m) { if (choisi) { const meme = choisi.m.id === m.id; fermerMenuMessage(); if (meme) return; } choisi = { b, m }; b.setAttribute('aria-expanded', 'true'); $('me-modifier').lastChild.textContent = m.piece && !m.texte ? 'Ajouter un texte' : 'Modifier'; $('menu-message').hidden = false; placerPres($('menu-message'), b); $('me-modifier').focus({ preventScroll: true }); }
+  function fermerMenuMessage(rendre) { if (!choisi) return; $('menu-message').hidden = true; choisi.b.setAttribute('aria-expanded', 'false'); if (rendre && choisi.b.isConnected) choisi.b.focus(); choisi = null; }
+  $('me-effacer').addEventListener('click', () => { const { m } = choisi; fermerMenuMessage(true); effacer(m); }); $('me-modifier').addEventListener('click', () => { const { m } = choisi; fermerMenuMessage(); reprendreMessage(m); });
+  document.addEventListener('pointerdown', (e) => { if (choisi && !e.target.closest?.('#menu-message,.plus')) fermerMenuMessage(); }); document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && choisi) { fermerMenuMessage(true); e.stopPropagation(); } }, true);
+  function reprendreMessage(m) { enReprise = { id: m.id, avant: enReprise ? enReprise.avant : $('ec-texte').value }; $('re-extrait').textContent = m.texte || m.piece?.nom || ''; $('reprise').hidden = false; $('ecrire').classList.add('reprend'); $('ec-envoyer').lastChild.textContent = 'Enregistrer'; const t = $('ec-texte'); t.value = m.texte; pret(); t.focus(); t.setSelectionRange(t.value.length, t.value.length); }
+  function finirReprise(texte) { if (!enReprise) return; $('ec-texte').value = texte ?? enReprise.avant; enReprise = null; $('reprise').hidden = true; $('ecrire').classList.remove('reprend'); $('ec-envoyer').lastChild.textContent = 'Envoyer'; $('ec-erreur').textContent = ''; pret(); $('ec-texte').focus(); }
+  function changerMessage(n) { const i = fil.messages.findIndex((x) => x.id === n.id); if (i < 0) return; fil.messages[i] = n; const z = $('fil-zone'), y = z.scrollTop; dessiner(); z.scrollTop = y; if (fil.bas) descendre(); }
+  async function enregistrerReprise() {
+    const { id } = enReprise, texte = $('ec-texte').value.trim(), b = $('ec-envoyer'); b.disabled = true;
+    try { const n = await demander('PUT', `${G}/messages/${id}`, { texte }); changerMessage(n); finirReprise(); annoncer('Message modifié.'); } catch (e) { if (!perdu(e)) $('ec-erreur').textContent = e.message; } finally { b.disabled = false; }
+  }
+  // réactions : dessins du site, une par personne ; la petite pastille dit combien, la bulle dit qui
+  const REACTIONS = [['flamme', 'Au top'], ['coeur', 'J’adore'], ['pouce', 'D’accord'], ['rire', 'Drôle'], ['etonne', 'Étonnant'], ['bravo', 'Bravo']], NOMS_R = new Map(REACTIONS);
+  const dessinR = (g) => { const i = pictogramme(`r-${g}`); i.setAttribute('class', `r r-${g}`); return i; }, laMienne = (m) => (m.reactions || []).find((r) => r.fiche === etat.moi)?.genre;
+  function marqueReactions(m) {
+    const b = el('button', { class: 'reac', type: 'button', 'aria-describedby': 'vu-bulle' }); poserReactions(b, m); ecouterBulle(b, m); return b;
+  }
+  function poserReactions(b, m) {
+    const l = m.reactions || [], parGenre = REACTIONS.map(([g]) => [g, l.filter((r) => r.genre === g).length]).filter(([, n]) => n).sort((x, y) => y[1] - x[1]); b.hidden = !l.length; b.classList.toggle('mienne', !!laMienne(m));
+    b.replaceChildren(...parGenre.slice(0, 3).map(([g]) => dessinR(g)), el('span', {}, String(l.length))); b.setAttribute('aria-label', `${l.length} ${l.length > 1 ? 'réactions' : 'réaction'} : ${parGenre.map(([g, n]) => `${NOMS_R.get(g)} ${n}`).join(', ')}`);
+  }
+  let reagit = null;
+  function boutonReagir(m) { const b = bouton('reagir', '', () => ouvrirReactions(b, m), 'i-reagir'); b.title = 'Réagir'; b.setAttribute('aria-label', `Réagir au message de ${m.fiche === etat.moi ? 'vous' : `${m.prenom} ${m.nom}`.trim()}, ${heure.format(m.date)}`); b.setAttribute('aria-expanded', 'false'); return b; }
+  function ouvrirReactions(b, m) {
+    if (reagit) { const meme = reagit.b === b; fermerReactions(); if (meme) return; } fermerMenuMessage(); cacherVu(0); reagit = { b, m }; b.setAttribute('aria-expanded', 'true'); const t = $('choix-reaction'), a = laMienne(m);
+    t.replaceChildren(...REACTIONS.map(([g, nom]) => { const c = bouton('', '', () => envoyerReaction(m, a === g ? '' : g)); c.append(dessinR(g)); c.title = a === g ? `${nom} (retirer)` : nom; c.setAttribute('aria-label', nom); c.setAttribute('aria-pressed', String(a === g)); return c; })); t.hidden = false; placerPres(t, b); (t.querySelector('[aria-pressed=true]') || t.firstChild).focus({ preventScroll: true });
+  }
+  function fermerReactions(rendre) { if (!reagit) return; const { b } = reagit; reagit = null; $('choix-reaction').hidden = true; b.setAttribute('aria-expanded', 'false'); if (rendre && b.isConnected) b.focus({ preventScroll: true }); }
+  async function envoyerReaction(m, genre) { fermerReactions(true); const r = await tenter(() => demander('PUT', `${G}/messages/${m.id}/reaction`, { genre })); if (r) recevoirReactions(r); }
+  function recevoirReactions({ id, reactions }) {
+    const m = fil.messages.find((x) => x.id === id); if (!m) return; const avant = (m.reactions || []).map((r) => r.fiche + r.genre).join(); m.reactions = reactions; if (avant === reactions.map((r) => r.fiche + r.genre).join()) return;
+    const b = $('fil').querySelector(`[data-id="${id}"] .reac`); if (!b) return; poserReactions(b, m); b.classList.remove('saute'); void b.offsetWidth; b.classList.add('saute'); if (vuOuvert?.[0] === b) montrerVu(b, m); if (fil.bas) descendre();
+  }
+  $('choix-reaction').addEventListener('keydown', (e) => { const l = [...$('choix-reaction').children], n = l.indexOf(document.activeElement), v = { ArrowRight: n + 1, ArrowLeft: n - 1, Home: 0, End: l.length - 1 }[e.key]; if (v === undefined) return; e.preventDefault(); l[(v + l.length) % l.length].focus(); });
+  document.addEventListener('pointerdown', (e) => { if (reagit && !e.target.closest?.('#choix-reaction,.reagir')) fermerReactions(); }); document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && reagit) { fermerReactions(true); e.stopPropagation(); } }, true);
+  function montrerVu(b, m) {
+    clearTimeout(vuFin); vuOuvert = [b, m];
+    if (b.classList.contains('reac')) {
+      const l = m.reactions || [], t = $('vu-bulle'); if (!l.length) { cacherVu(0); return; }
+      t.replaceChildren(el('ul', { class: 'qui-reagit' }, ...l.slice(0, 14).map((r) => el('li', {}, dessinR(r.genre), el('span', { class: 'cache' }, `${NOMS_R.get(r.genre)} : `), r.fiche === etat.moi ? 'Vous' : r.qui)), ...(l.length > 14 ? [el('li', { class: 'reste' }, `et ${l.length - 14} ${l.length > 15 ? 'autres' : 'autre'}`)] : []))); t.hidden = false; placerPres(t, b); return;
+    }
+    const l = vuPar(m), t = $('vu-bulle'), moi = etat.moi && m.fiche !== etat.moi; if (!l.length) { cacherVu(0); return; }
+    t.replaceChildren(el('b', {}, l.length > 1 ? `Vu par ${l.length} personnes` : 'Vu par'), el('ul', {}, ...l.slice(0, 12).map((v) => el('li', {}, `${v.prenom} ${v.nom}`)), ...(l.length > 12 ? [el('li', { class: 'reste' }, `et ${l.length - 12} ${l.length > 13 ? 'autres' : 'autre'}`)] : []), ...(moi ? [el('li', { class: 'reste' }, 'et vous')] : [])));
+    t.hidden = false; placerPres(t, b);
+  }
+  function cacherVu(delai) { clearTimeout(vuFin); vuFin = setTimeout(() => { $('vu-bulle').hidden = true; vuOuvert = null; }, delai); }
+  function recevoirVus(l) {
+    let depuis = Infinity; for (const v of l) { const a = fil.vus.get(v.fiche)?.message || 0; if (v.message >= a) { fil.vus.set(v.fiche, v); if (v.message > a) depuis = Math.min(depuis, a); } }
+    for (let i = fil.messages.length - 1; i >= 0 && fil.messages[i].id > depuis; i--) { const b = $('fil').querySelector(`[data-id="${fil.messages[i].id}"] .vu`); if (b) poserVu(b, fil.messages[i]); }
+    if (vuOuvert?.[0].isConnected) montrerVu(...vuOuvert);
+  }
+  let vuDit = 0, vuAttente = 0;
+  function direVu(id) {                        // groupé et légèrement décalé : tout un groupe qui lit en même temps ne presse pas le serveur
+    if (!etat.moi || id <= Math.max(vuDit, fil.vus.get(etat.moi)?.message || 0)) return; vuDit = id; clearTimeout(vuAttente);
+    vuAttente = setTimeout(() => demander('POST', `${G}/vu`, { message: id }).catch(() => { vuDit = 0; }), 200 + Math.random() * 600);
+  }
+  function dessiner() {
+    cacherVu(0); fermerMenuMessage(); fermerReactions(); $('fil').replaceChildren(...fil.messages.flatMap((m, i) => bulle(m, fil.messages[i - 1])), ...fil.attente.flat());
+    $('fil-avant').hidden = !fil.reste; $('fil-vide').hidden = !!fil.messages.length; $('fil-vide').textContent = fil.charge ? 'Aucun message pour l’instant. Dites bonjour au groupe.' : 'Ouverture de la discussion…';
+  }
+  const enBas = () => { const z = $('fil-zone'); return z.scrollHeight - z.scrollTop - z.clientHeight < 80; };
+  function descendre(doux) { const z = $('fil-zone'); fil.bas = true; z.scrollTo({ top: z.scrollHeight, behavior: doux ? mouvement() : 'auto' }); $('fil-bas').hidden = true; }
+  /** La discussion remplit l'écran jusqu'en bas, quelle que soit la hauteur de ce qui est au-dessus. */
+  function ajuster() { if (fil.ouverte) document.querySelector('.fil').style.setProperty('--haut', `${Math.ceil(document.querySelector('.fil').getBoundingClientRect().top + scrollY + (telephone.matches ? parseFloat(getComputedStyle(document.body).paddingBottom) : 14))}px`); }
+  const telephone = matchMedia('(max-width:560px)');
+  function compterNouveaux() {
+    const visible = fil.ouverte && !document.hidden, dernier = fil.messages.at(-1)?.id || 0;
+    if (visible && fil.bas && dernier > lu()) { luIci = dernier; try { localStorage.setItem(CLE_LU, String(dernier)); } catch (e) { /* stockage refusé */ } }
+    if (visible && fil.bas && dernier) direVu(dernier);
+    const n = fil.messages.filter((m) => m.id > lu() && !(m.fiche && m.fiche === etat.moi)).length, b = $('nouveaux');
+    b.hidden = !n; b.replaceChildren(...(n ? [n > 9 ? '9+' : String(n), el('span', { class: 'cache' }, n > 1 ? ' nouveaux messages' : ' nouveau message')] : []));
+    if (etat.acces) document.title = `${n ? `(${n > 9 ? '9+' : n}) ` : ''}${etat.groupe.nom}, annuaire`;
+  }
+  function recevoir(m) {
+    if (fil.messages.some((x) => x.id === m.id)) return;
+    const deMoi = m.fiche === etat.moi, suivre = !fil.ouverte || fil.bas || deMoi; if (deMoi) fil.attente.shift()?.forEach((x) => x.remove()); else finEcrit(m.fiche);
+    const avant = fil.messages.at(-1);
+    if (avant && avant.id > m.id) { fil.messages.push(m); fil.messages.sort((a, b) => a.id - b.id); dessiner(); } else {
+      const neufs = bulle(m, avant); fil.messages.push(m); if (fil.attente.length) fil.attente[0][0].before(...neufs); else $('fil').append(...neufs); $('fil-vide').hidden = true; if (!deMoi && fil.ouverte) neufs.at(-1).classList.add('arrive'); }
+    if (suivre) descendre(); else $('fil-bas').hidden = false;
+    compterNouveaux();
+  }
+  // « Soa écrit… » : signalé au plus toutes les 3,5 secondes, effacé au bout de 6 ou dès que le message arrive
+  function montrerEcrit() {
+    const l = [...fil.ecrivent.values()].map((x) => x.prenom); $('ecrit').classList.toggle('la', !!l.length);
+    const vocal = fil.ecrivent.size === 1 && [...fil.ecrivent.values()][0].voix;
+    if (l.length) $('ecrit-qui').textContent = vocal ? `${l[0]} enregistre un vocal` : l.length === 1 ? `${l[0]} écrit` : l.length === 2 ? `${l[0]} et ${l[1]} écrivent` : 'Plusieurs personnes écrivent';
+  }
+  const faireSilence = () => { if (audio && !audio.paused) audio.pause(); };
+  function finEcrit(id) { const x = fil.ecrivent.get(id); if (x) { clearTimeout(x.fin); fil.ecrivent.delete(id); montrerEcrit(); } }
+  function voirEcrit({ fiche, prenom, voix }) {
+    if (fiche === etat.moi) return; clearTimeout(fil.ecrivent.get(fiche)?.fin);
+    fil.ecrivent.set(fiche, { prenom, voix, fin: setTimeout(() => finEcrit(fiche), 6000) }); montrerEcrit();
+  }
+  let prochainSigne = 0;
+  function signalerEcrit(voix) {
+    if (Date.now() < prochainSigne || !etat.moi) return; prochainSigne = Date.now() + 3500;
+    demander('POST', `${G}/ecrit`, voix ? { voix: true } : {}).then((r) => { if (!r.autres) prochainSigne = Date.now() + 12000; }).catch(() => {});     // personne d'autre en ligne : presque rien n'est envoyé
+  }
+  function oter(id) { if (enReprise?.id === id) finirReprise(); const n = fil.messages.length; fil.messages = fil.messages.filter((m) => m.id !== id); if (fil.messages.length !== n) { dessiner(); compterNouveaux(); } }
+  async function effacer(m) {
+    if (!await confirmer('Effacer ce message ?', 'Il disparaît pour tout le groupe.', 'Effacer')) return;
+    if (await tenter(() => demander('DELETE', `${G}/messages/${m.id}`))) { oter(m.id); annoncer('Message effacé.'); $('fil-zone').focus(); }
+  }
+  async function chargerFil() {                // les derniers messages ; ceux déjà remontés sont gardés
+    const suivre = !fil.charge || fil.bas, r = await demander('GET', `${G}/messages`), premier = r.messages[0]?.id || 0, anciens = r.reste ? fil.messages.filter((m) => m.id < premier) : [];
+    if (!anciens.length) fil.reste = r.reste;
+    if (etat.acces) { etat.infos = r.infos; dessinerInfos(); } fil.vus = new Map(r.vus.map((v) => [v.fiche, v]));
+    fil.messages = [...anciens, ...r.messages]; fil.charge = true; dessiner(); if (suivre) descendre(); compterNouveaux();
+  }
+  async function remonter() {
+    const z = $('fil-zone'), haut = z.scrollHeight, r = await tenter(() => demander('GET', `${G}/messages?avant=${fil.messages[0].id}`)); if (!r) return;
+    fil.messages = [...r.messages, ...fil.messages]; fil.reste = r.reste; dessiner(); z.scrollTop = z.scrollHeight - haut; if (!fil.reste) z.focus();
+  }
+  function fermerDirect() { clearTimeout(fil.essai); fil.direct?.close(); fil.direct = null; }
+  function ouvrirDirect(attente = 4000) {
+    if (fil.direct || !etat.acces) return;
+    const d = fil.direct = new EventSource(`${G}/direct`);
+    d.addEventListener('open', () => { attente = 4000; chargerFil().catch(() => {}); });
+    d.addEventListener('message', (e) => { const m = JSON.parse(e.data); recevoir(m); if (m.piece) piecesAJour(); });
+    d.addEventListener('ecrit', (e) => voirEcrit(JSON.parse(e.data)));
+    d.addEventListener('infovues', (e) => recevoirInfosVues(JSON.parse(e.data)));
+    d.addEventListener('gens', () => { clearTimeout(fil.gens); fil.gens = setTimeout(async () => { try { recevoirGens((await demander('GET', `${G}/gens`)).contacts); } catch (e) { /* à la prochaine liaison */ } }, Math.random() * 1200); });
+    d.addEventListener('infos', async () => { try { const r = await demander('GET', `${G}/infos`); etat.infos = r.infos; dessinerInfos(); } catch (e) { /* à la prochaine liaison */ } });
+    d.addEventListener('presents', (e) => { fil.presents = new Set(JSON.parse(e.data)); marquerPresents(); });
+    d.addEventListener('vu', (e) => recevoirVus(JSON.parse(e.data)));
+    d.addEventListener('reaction', (e) => recevoirReactions(JSON.parse(e.data)));
+    d.addEventListener('modifie', (e) => changerMessage(JSON.parse(e.data)));
+    d.addEventListener('efface', (e) => { const { id } = JSON.parse(e.data); oter(id); if (envoyees.l.some((m) => m.id === id)) piecesAJour(); });
+    d.addEventListener('error', () => {        // coupure courte : le navigateur recommence seul ; refus : on vérifie l'accès, puis on réessaie de moins en moins souvent
+      if (d.readyState !== 2 || fil.direct !== d) return;
+      fermerDirect(); fil.essai = setTimeout(async () => {
+        try { const e = await demander('GET', `${G}/etat`); if (!e.acces) { perdu({ statut: 401 }); return; } } catch (e) { /* serveur injoignable : on réessaie */ }
+        ouvrirDirect(Math.min(attente * 2, 60000));
+      }, attente);
+    });
+  }
+  function discuter(acces) {                   // appelé à chaque affichage du groupe
+    const muet = !etat.moi && !etat.site; $('ecrire').hidden = muet || !$('vocal').hidden; $('ecrire-sans').hidden = !muet; $('es-ajouter').textContent = etat.reprise ? 'Reprendre ma fiche' : 'Ajouter ma fiche'; $('es-deja').hidden = !!etat.reprise;
+    if (!acces) { fermerDirect(); fil.presents.clear(); fil.messages = []; fil.vus.clear(); vuDit = 0; fil.charge = false; if (onglet !== 'liste') montrerOnglet('liste'); return; }
+    dessinerInfos();
+    if (fil.charge) { const z = $('fil-zone').scrollTop; dessiner(); $('fil-zone').scrollTop = z; compterNouveaux(); }
+    if (fil.direct && fil.moi !== etat.moi) { fermerDirect(); fil.essai = 0; } fil.moi = etat.moi; marquerPresents();      // fiche ajoutée ou reprise : la liaison repart sous ce nom
+    if (!fil.direct && !fil.essai) fil.essai = setTimeout(ouvrirDirect, 250);       // après l'affichage de la liste
+  }
+  const ONGLETS = ['liste', 'infos', 'discussion', 'fichiers']; let onglet = 'liste';
+  function montrerOnglet(nom, curseur) {
+    if (nom !== 'discussion' && nom !== 'fichiers') faireSilence(); if (nom === 'fichiers' && etat.acces) chargerPieces(true);
+    onglet = nom; fil.ouverte = nom === 'discussion'; neuves = new Set();
+    document.body.classList.toggle('discute', nom !== 'liste'); document.body.classList.toggle('discussion', nom === 'discussion');
+    for (const o of ONGLETS) { const b = $(`on-${o}`), ici = o === nom; b.setAttribute('aria-selected', String(ici)); b.tabIndex = ici ? 0 : -1; $(`p-${o}`).hidden = !ici; if (ici && curseur) b.focus(); }
+    const h = nom === 'liste' ? '' : `#${nom}`; if (location.hash !== h) history.replaceState(null, '', location.pathname + h);
+    if (etat.acces) dessinerInfos(); if (fil.ouverte) { ajuster(); descendre(); compterNouveaux(); }
+  }
+  for (const o of ONGLETS) $(`on-${o}`).addEventListener('click', () => montrerOnglet(o));
+  document.querySelector('.onglets').addEventListener('keydown', (e) => {
+    const n = ONGLETS.indexOf(onglet), v = { ArrowLeft: n - 1, ArrowRight: n + 1, Home: 0, End: 3 }[e.key]; if (v === undefined) return; e.preventDefault(); montrerOnglet(ONGLETS[(v + 4) % 4], true);
+  });
+  $('fil-avant').addEventListener('click', remonter); $('fil-bas').addEventListener('click', () => { descendre(true); $('ec-texte').focus(); });
+  new ResizeObserver(() => { if (fil.ouverte && fil.bas) descendre(); }).observe($('fil-zone')); window.addEventListener('resize', ajuster);
+  $('vu-bulle').addEventListener('pointerenter', () => clearTimeout(vuFin)); $('vu-bulle').addEventListener('pointerleave', () => cacherVu(160));
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && vuOuvert) cacherVu(0); }); document.addEventListener('pointerdown', (e) => { if (vuOuvert && !e.target.closest?.('.vu,.reac,#vu-bulle')) cacherVu(0); });
+  $('fil-zone').addEventListener('scroll', () => { suivreAncres(); fil.bas = enBas(); if (fil.bas) { $('fil-bas').hidden = true; if (!$('nouveaux').hidden || !vuDit) compterNouveaux(); } }, { passive: true });
+  $('es-ajouter').addEventListener('click', () => $('ajouter').click()); $('es-deja').addEventListener('click', () => $('deja').click());
+  const auDoigt = matchMedia('(pointer:coarse)');
+  // la barre du bas ne revient qu'un instant après la frappe : rien ne bouge sous le doigt. « Envoyer » garde le clavier ouvert.
+  let repos = 0; const taper = (oui) => { document.body.classList.toggle('tape', oui); ajuster(); };
+  $('ec-texte').addEventListener('focus', () => { clearTimeout(repos); taper(true); }); $('ec-texte').addEventListener('blur', () => { clearTimeout(repos); repos = setTimeout(() => taper(false), 350); });
+  $('ec-envoyer').addEventListener('mousedown', (e) => e.preventDefault());
+  $('ec-texte').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && !auDoigt.matches) { e.preventDefault(); $('ecrire').requestSubmit(); } });
+  $('ec-texte').addEventListener('input', () => { $('ec-erreur').textContent = ''; pret(); if ($('ec-texte').value.trim()) signalerEcrit(); });
+  // ---- joindre : photos réduites et sans position GPS, fichiers jusqu'à 15 Mo, message vocal
+  const jointes = [], AU_PLUS = 5; let numero = 0;
+  function pret() { $('ecrire').classList.toggle('pret', !!enReprise || !!jointes.length || !!$('ec-texte').value.trim()); }
+  const dessinerSur = (source, l, h) => { const c = el('canvas'); c.width = l; c.height = h; const d = c.getContext('2d'); d.fillStyle = '#fff'; d.fillRect(0, 0, l, h); d.imageSmoothingQuality = 'high'; d.drawImage(source, 0, 0, l, h); return c; };
+  const enOctets = (c, q) => new Promise((ok) => { c.toBlob((b) => (b && b.type === 'image/webp' ? ok(b) : c.toBlob(ok, 'image/jpeg', q)), 'image/webp', q); });
+  /** Une photo est redessinée : plus légère, et sans les données cachées de l'appareil (lieu, modèle). */
+  async function preparerPhoto(f) {
+    const i = await createImageBitmap(f), r = (max) => { const k = Math.min(1, max / Math.max(i.width, i.height)); return [Math.max(1, Math.round(i.width * k)), Math.max(1, Math.round(i.height * k))]; };
+    const [l, h] = r(1440), [pl, ph] = r(420), grande = dessinerSur(i, l, h), petite = dessinerSur(grande, pl, ph); i.close();
+    const anime = f.type === 'image/gif' && f.size <= POIDS, corps = anime ? f : await enOctets(grande, .72), mini = await enOctets(petite, .6);
+    return { genre: 'image', nom: anime ? f.name : `${f.name.replace(/\.\w{1,5}$/, '') || 'photo'}.${corps.type === 'image/webp' ? 'webp' : 'jpg'}`, l, h, corps, mini: mini.size <= 120000 ? mini : null, dessin: petite, taille: corps.size };
+  }
+  function dessinerJointes() {
+    $('jointes').hidden = !jointes.length; $('jointes').replaceChildren(...jointes.map((x) => { const b = bouton('oter', '', () => { jointes.splice(jointes.indexOf(x), 1); $('ec-erreur').textContent = ''; dessinerJointes(); $('ec-texte').focus(); }, 'i-croix'); b.setAttribute('aria-label', `Retirer ${x.nom}`); b.title = 'Retirer'; return el('li', { class: x.genre }, ...(x.genre === 'image' ? [x.dessin] : [pictogramme('i-fichier'), el('span', {}, el('b', {}, x.nom), el('span', { class: 'poids' }, poids(x.taille)))]), b); })); pret();
+  }
+  async function ajouterFichiers(l) {
+    const e = $('ec-erreur'); e.textContent = '';
+    for (const f of l) {
+      if (jointes.length >= AU_PLUS) { e.textContent = `${AU_PLUS} pièces au plus par envoi.`; break; } let x = null;
+      if (f.type.startsWith('image/') && f.type !== 'image/svg+xml') try { x = await preparerPhoto(f); } catch (y) { /* format inconnu de ce navigateur : envoyé comme un fichier */ }
+      if (!x) { if (!f.size) { e.textContent = `« ${f.name} » est vide.`; continue; } if (f.size > POIDS) { e.textContent = `« ${f.name} » est trop lourd : 15 Mo au plus.`; continue; } x = { genre: 'fichier', nom: f.name, corps: f, taille: f.size }; }
+      x.n = ++numero; jointes.push(x); dessinerJointes();
+    }
+    if (!auDoigt.matches) $('ec-texte').focus();
+  }
+  function ouvrirMenu(oui) { $('menu-joindre').hidden = !oui; $('joindre').setAttribute('aria-expanded', String(oui)); if (oui) $('jo-photo').focus(); }
+  $('joindre').addEventListener('click', () => ouvrirMenu($('menu-joindre').hidden));
+  for (const [b, c] of [['jo-photo', 'ch-photo'], ['jo-fichier', 'ch-fichier']]) { $(b).addEventListener('click', () => { ouvrirMenu(false); $(c).click(); }); $(c).addEventListener('change', () => { const l = [...$(c).files]; $(c).value = ''; ajouterFichiers(l); }); }
+  document.addEventListener('pointerdown', (e) => { if (!$('menu-joindre').hidden && !e.target.closest?.('#menu-joindre,#joindre')) ouvrirMenu(false); });
+  $('re-annuler').addEventListener('click', () => finirReprise());
+  $('ecrire').addEventListener('keydown', (e) => { if (e.key === 'Escape' && enReprise) finirReprise(); else if (e.key === 'Escape' && !$('menu-joindre').hidden) { ouvrirMenu(false); $('joindre').focus(); } });
+  $('ec-texte').addEventListener('paste', (e) => { const l = [...(e.clipboardData?.files || [])]; if (l.length) { e.preventDefault(); ajouterFichiers(l); } });
+  { const z = document.querySelector('.fil'), depot = (e) => !$('ecrire').hidden && [...(e.dataTransfer?.types || [])].includes('Files');
+    z.addEventListener('dragover', (e) => { if (depot(e)) { e.preventDefault(); z.classList.add('depot'); } }); z.addEventListener('dragleave', (e) => { if (!z.contains(e.relatedTarget)) z.classList.remove('depot'); });
+    z.addEventListener('drop', (e) => { z.classList.remove('depot'); if (depot(e)) { e.preventDefault(); ajouterFichiers([...e.dataTransfer.files]); } }); }
+  /** Envoi d'une pièce avec son avancement (fetch ne le donne pas). */
+  function envoyerPiece(x, texte, avance) {
+    return new Promise((ok, non) => {
+      const p = new URLSearchParams({ genre: x.genre, nom: x.nom }); if (texte) p.set('texte', texte); if (x.mini) p.set('mini', x.mini.size); for (const k of ['l', 'h', 'duree', 'onde']) if (x[k]) p.set(k, x[k]);
+      const r = new XMLHttpRequest(); r.open('POST', `${G}/pieces?${p}`); r.setRequestHeader('Content-Type', 'application/octet-stream'); r.responseType = 'json';
+      r.upload.addEventListener('progress', (e) => { if (e.lengthComputable) avance(e.loaded / e.total); });
+      r.addEventListener('load', () => (r.status === 201 && r.response ? ok(r.response) : non(Object.assign(new Error(r.response?.message || 'Le site ne répond pas correctement. Réessayez dans un instant.'), { statut: r.status }))));
+      r.addEventListener('error', () => non(Object.assign(new Error('L’envoi a été coupé. Vérifiez votre connexion, puis réessayez.'), { reseau: true }))); r.send(x.mini ? new Blob([x.mini, x.corps]) : x.corps);
+    });
+  }
+  function envoyerJointe(x, texte) {
+    const traits = bulle({ id: -1, fiche: etat.moi, nom: '', prenom: '', texte, date: Date.now(), piece: x }, fil.messages.at(-1)), pied = traits.at(-1).querySelector('.quand'), barre = traits.at(-1).querySelector('.avance i');
+    fil.attente.push(traits); $('fil').append(...traits); $('fil-vide').hidden = true; descendre();
+    suite = suite.then(async () => {
+      try { recevoir(await envoyerPiece(x, texte, (f) => { barre.style.setProperty('--f', f.toFixed(3)); pied.textContent = f < 1 ? `Envoi… ${Math.floor(f * 100)} %` : 'Envoi…'; })); }
+      catch (e) {                              // la pièce revient au-dessus du champ, prête à repartir
+        fil.attente = fil.attente.filter((l) => l !== traits); traits.forEach((l) => l.remove()); $('fil-vide').hidden = !!fil.messages.length; if (perdu(e)) return;
+        if (x.genre === 'voix') { vocalGarde = x; montrerVocal('garde'); $('vo-dit').textContent = e.message; } else { jointes.push(x); if (texte && !$('ec-texte').value.trim()) $('ec-texte').value = texte; dessinerJointes(); $('ec-erreur').textContent = e.message; }
+      }
+    });
+  }
+
+  // ---- message vocal : on parle, puis on envoie ou on annule
+  const micro = { flux: null, rec: null, son: null, debut: 0, niveaux: [], tic: 0, bouts: [] }, LONGUEUR = 300000; let vocalGarde = null;
+  const TYPE_SON = window.MediaRecorder && navigator.mediaDevices?.getUserMedia ? ['audio/mp4;codecs=mp4a.40.2', 'audio/webm;codecs=opus', 'audio/ogg;codecs=opus', 'audio/mp4'].find((t) => MediaRecorder.isTypeSupported(t)) : null;
+  if (!TYPE_SON) { $('parler').hidden = true; $('ecrire').classList.add('sans-micro'); }
+  function montrerVocal(quoi) { const oui = quoi !== 'non'; $('vocal').hidden = !oui; $('vocal').classList.toggle('garde', quoi === 'garde'); $('ecrire').hidden = oui || (!etat.moi && !etat.site); document.body.classList.toggle('parle', oui); if (oui) { $('vo-dit').textContent = ''; $('vo-envoyer').focus(); } else if (!auDoigt.matches) $('parler').focus(); }
+  function resume(n) { const k = 40, m = Math.max(.05, ...n); return Array.from({ length: k }, (_, i) => { const a = Math.floor(i * n.length / k), b = Math.max(a + 1, Math.floor((i + 1) * n.length / k)); return Math.min(9, Math.round(Math.max(0, ...n.slice(a, b)) / m * 9)); }).join(''); }
+  function lacherMicro() { clearInterval(micro.tic); micro.flux?.getTracks().forEach((p) => p.stop()); micro.son?.close().catch(() => {}); micro.flux = micro.son = null; }
+  async function parler() {
+    if (micro.flux || micro.demande) return; micro.demande = true; faireSilence(); $('ec-erreur').textContent = '';
+    try { micro.flux = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } }); }
+    catch (e) { $('ec-erreur').textContent = e.name === 'NotAllowedError' ? 'Le micro est bloqué. Autorisez-le pour ce site dans les réglages du navigateur.' : e.name === 'NotFoundError' ? 'Aucun micro sur cet appareil.' : 'Le micro ne répond pas. Il est peut-être utilisé par une autre application.'; return; }
+    finally { micro.demande = false; }
+    const rec = micro.rec = new MediaRecorder(micro.flux, { mimeType: TYPE_SON, audioBitsPerSecond: 32000 }); micro.bouts = []; micro.niveaux = []; micro.garder = false; vocalGarde = null;
+    const A = window.AudioContext || window.webkitAudioContext, son = micro.son = new A(), an = son.createAnalyser(), d = new Float32Array(an.fftSize = 1024); son.createMediaStreamSource(micro.flux).connect(an);
+    rec.addEventListener('dataavailable', (e) => { if (e.data.size) micro.bouts.push(e.data); });
+    rec.addEventListener('stop', () => {
+      const duree = Math.round(micro.duree || performance.now() - micro.debut); lacherMicro(); if (!micro.garder) return; const corps = new Blob(micro.bouts, { type: TYPE_SON });
+      if (duree < 700 || !corps.size) { montrerVocal('non'); $('ec-erreur').textContent = 'Message trop court. Parlez, puis touchez Envoyer.'; return; }
+      vocalGarde = { genre: 'voix', nom: `vocal.${TYPE_SON.slice(6, 9) === 'mp4' ? 'm4a' : TYPE_SON.slice(6).split(';')[0]}`, corps, taille: corps.size, duree, onde: resume(micro.niveaux) }; if (micro.garder === 'envoyer') envoyerVocal(); else { montrerVocal('garde'); $('vo-dit').textContent = '5 minutes : c’est la durée maximale.'; }
+    });
+    micro.duree = 0; micro.debut = performance.now(); rec.start(); $('vo-temps').textContent = '0:00'; $('vo-onde').replaceChildren(); montrerVocal('enregistre'); prochainSigne = 0; signalerEcrit(true);
+    micro.tic = setInterval(() => {
+      const t = performance.now() - micro.debut; an.getFloatTimeDomainData(d); let x = 0; for (const v of d) x += v * v; const n = Math.sqrt(x / d.length); micro.niveaux.push(n); $('vo-temps').textContent = minutes(Math.floor(t / 1000) * 1000);
+      const i = el('i'); i.style.setProperty('--n', Math.min(1, n * 5).toFixed(2)); const z = $('vo-onde'); z.append(i); if (z.childElementCount > 60) z.firstChild.remove(); signalerEcrit(true); if (t >= LONGUEUR) finirVocal('garder');
+    }, 100);
+  }
+  function finirVocal(quoi) { if (micro.rec?.state === 'recording') { micro.garder = quoi; micro.duree = performance.now() - micro.debut; clearInterval(micro.tic); micro.rec.stop(); } }
+  function envoyerVocal() { const x = vocalGarde; vocalGarde = null; montrerVocal('non'); if (x) envoyerJointe(x, ''); }
+  $('parler').addEventListener('click', parler); $('vo-envoyer').addEventListener('click', () => (vocalGarde ? envoyerVocal() : finirVocal('envoyer')));
+  $('vo-annuler').addEventListener('click', () => { finirVocal(false); lacherMicro(); vocalGarde = null; montrerVocal('non'); });
+
+  let suite = Promise.resolve();
+  $('ecrire').addEventListener('submit', (e) => {           // le message s'affiche tout de suite ; les envois partent dans l'ordre
+    e.preventDefault(); const t = $('ec-texte'), texte = t.value.trim(); if (enReprise) { enregistrerReprise(); return; } t.focus(); if (!texte && !jointes.length) return;
+    t.value = ''; $('ec-erreur').textContent = ''; prochainSigne = Date.now() + 1000;
+    if (jointes.length) { jointes.splice(0).forEach((x, i) => envoyerJointe(x, i ? '' : texte)); dessinerJointes(); return; } pret();
+    const traits = bulle({ id: -1, fiche: etat.moi, nom: '', prenom: '', texte, date: Date.now() }, fil.messages.at(-1)); fil.attente.push(traits); $('fil').append(...traits); $('fil-vide').hidden = true; descendre();
+    suite = suite.then(async () => {
+      try { recevoir(await demander('POST', `${G}/messages`, { texte })); }
+      catch (x) {                              // rien n'est perdu : le texte revient dans le champ
+        fil.attente = fil.attente.filter((l) => l !== traits); traits.forEach((l) => l.remove()); $('fil-vide').hidden = !!fil.messages.length;
+        if (!perdu(x)) { t.value = t.value.trim() ? `${texte}\n${t.value}` : texte; pret(); $('ec-erreur').textContent = x.message; }
+      }
+    });
+  });
+  window.addEventListener('pagehide', () => { fermerDirect(); lacherMicro(); });
+
   // ---- se déconnecter, chercher ----------------------------------------------------------------
   $('quitter').addEventListener('click', async () => {
     if (pageAdmin) { if (await tenter(() => demander('POST', '/api/admin/sortir'))) location.reload(); return; }
@@ -446,7 +925,8 @@
   let cle = null, ancien = null;             // gardés si la connexion coupe pendant l'ouverture
   async function ouvrir() {
     const h = new URLSearchParams(location.hash.slice(1)); cle = h.get('invitation') || cle; ancien = h.get('code') || ancien;
-    if (location.hash) history.replaceState(null, '', location.pathname);     // l'invitation ne reste pas dans la barre d'adresse
+    const voulu = slug && ['#infos', '#discussion', '#fichiers'].includes(location.hash) ? location.hash.slice(1) : null;
+    if (location.hash && !voulu) history.replaceState(null, '', location.pathname);     // l'invitation ne reste pas dans la barre d'adresse
     const d = depart; depart = null;
     try {
       if (pageAdmin) return await administration(d);
@@ -456,7 +936,7 @@
       }
       let e = d || await demander('GET', `${G}/etat`);
       if (!e.acces && cle) e = (await demander('POST', '/api/entrer', { groupe: slug, invitation: cle })).etat;
-      afficher(e); if (!e.acces) { $('co-groupe').value = slug; $('co-mdp').focus(); }
+      afficher(e); if (e.acces && voulu) montrerOnglet(voulu); if (!e.acces) { $('co-groupe').value = slug; $('co-mdp').focus(); }
     } catch (e) {
       if (e.reseau) { $('patience').textContent = e.message; setTimeout(ouvrir, 5000); return; }
       cle = null; ancien = null;
@@ -466,9 +946,10 @@
     }
   }
   window.addEventListener('hashchange', () => { if (/^#(code|invitation)=/.test(location.hash)) ouvrir(); });
-  window.addEventListener('pageshow', (e) => { if (e.persisted) ouvrir(); });
+  window.addEventListener('pageshow', (e) => { if (e.persisted) { fil.essai = 0; ouvrir(); } });
   document.addEventListener('visibilitychange', async () => {                  // retour sur la page : liste à jour
     if (document.hidden || !etat.acces || document.querySelector('dialog[open]')) return;
+    compterNouveaux(); dessinerInfos(); if (!fil.direct) { clearTimeout(fil.essai); fil.essai = 0; }
     try { afficher(await demander('GET', `${G}/etat`)); } catch (e) { /* on garde la liste affichée */ }
   });
   ouvrir(); ronde();

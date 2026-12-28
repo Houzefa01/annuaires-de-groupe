@@ -1,0 +1,57 @@
+# Serveur de secours : relais de secours de l'annuaire de groupe. Bridé pour ne jamais gêner les autres sites du serveur.
+[Unit]
+Description=Annuaire de groupe, relais de secours (dort tant que le principal sert)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=annuaire-relais
+Group=annuaire-relais
+ExecStart=/opt/annuaire-relais/node --no-warnings --max-old-space-size=96 /opt/annuaire-relais/relais/relais.js /etc/annuaire-relais/config.json
+Environment=TZ=Indian/Antananarivo
+StateDirectory=annuaire-relais
+StateDirectoryMode=0700
+UMask=0077
+Restart=always
+RestartSec=5
+# seul le relais reçoit l’ordre d’arrêt : il garde son lien le temps de passer la main
+KillMode=mixed
+TimeoutStopSec=20
+# les autres sites passent toujours avant : peu de processeur, peu de mémoire, disque en dernier, et arrêté le premier si la mémoire manque
+CPUWeight=10
+CPUQuota=40%
+IOWeight=10
+Nice=10
+MemoryHigh=260M
+MemoryMax=320M
+MemorySwapMax=64M
+OOMScoreAdjust=900
+TasksMax=80
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectProc=invisible
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+RemoveIPC=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged
+SystemCallErrorNumber=EPERM
+# aucun accès aux sites, à leurs données ni à leur base
+InaccessiblePaths=-/var/www -/var/backups -/etc/nginx -/etc/php -/run/mysqld -/var/lib/mysql
+
+[Install]
+WantedBy=multi-user.target

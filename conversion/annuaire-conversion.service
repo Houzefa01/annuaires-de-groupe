@@ -1,0 +1,47 @@
+# Word, PowerPoint, PDF, texte -> images de pages. Isolé : pas de réseau, pas d'accès à l'annuaire ni aux sites, peu de ressources, rien ne reste après.
+[Unit]
+Description=Annuaires de groupe : conversion d'un document de live
+StartLimitIntervalSec=60
+StartLimitBurst=40
+[Service]
+Type=oneshot
+User=annuaire-conv
+Group=annuaire-conv
+ExecStart=/opt/annuaire-groupe/conversion/convertir.sh /var/lib/annuaire-conversion
+TimeoutStartSec=900
+UMask=0007
+Nice=12
+CPUWeight=15
+CPUQuota=90%
+IOWeight=15
+MemoryMax=700M
+MemorySwapMax=200M
+OOMScoreAdjust=900
+OOMPolicy=continue
+TasksMax=80
+PrivateNetwork=yes
+IPAddressDeny=any
+RestrictAddressFamilies=AF_UNIX
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/annuaire-conversion
+InaccessiblePaths=-/var/lib/annuaire-groupe -/etc/annuaire-relais -/var/lib/annuaire-relais -/var/www -/srv -/opt/admin-panel -/var/lib/mysql -/run/mysqld -/etc/cloudflared
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectProc=invisible
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+RemoveIPC=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged
+SystemCallErrorNumber=EPERM

@@ -16,11 +16,22 @@ ses numéros et ses e-mails. **En ligne : [duel.enset.work](https://duel.enset.w
 - **Infos importantes** : publiées par les gestionnaires seulement, avec les portraits de ceux qui les ont vues.
 - **Discussion en direct** : « écrit… », vu par qui, réactions dessinées, photos, fichiers et messages vocaux.
   Chacun ne modifie et n'efface que ses propres messages, même un gestionnaire.
+- **Vidéos dans la discussion** : réduites dans le navigateur avant l'envoi, sans le lieu de prise de vue, puis lues sur place.
+- **Sondages et votes** : demandés par un membre, autorisés par un gestionnaire, anonymes ou non, résultat en PDF, Word ou CSV.
+- **Photos dans les infos**, chacune avec sa légende, et **fichiers joints à une fiche** (images, PDF) réservés aux gestionnaires.
 - **Onglet Fichiers** : tout ce qui a été partagé, avec filtres et recherche.
 - **Photo de profil**, point vert pour les membres en ligne, barre d'onglets sous le pouce sur téléphone.
-- **Export CSV** pour les membres, page d'administration pour le responsable du site.
+- **Programme** : événements avec « Je participe » et ajout à l'agenda du téléphone, lives confirmés.
+- **Lives** : lancés ou programmés par un gestionnaire, ou demandés par un membre. Mains levées numérotées, une personne invitée
+  au micro ou à la caméra, commentaires avec photos, réactions, sondage, partage d'écran, tableau, liste de ceux qui regardent,
+  rediffusion pendant 24 heures.
+- **Fichiers préparés** : diapos, PDF, Word, textes et images s'ouvrent au tableau d'un appui, sans partager son écran.
+- **Masquer ses infos** : numéros et e-mails réservés aux gestionnaires. Export CSV pour les gestionnaires seulement.
+- **Page d'administration** pour le responsable du site.
 
 ![Sur téléphone](docs/telephone.webp)
+
+![Un live sur téléphone](docs/live.webp)
 
 ![Liste d'un groupe, vue du gestionnaire](docs/gestionnaire-pc-clair.webp)
 
@@ -30,6 +41,12 @@ ses numéros et ses e-mails. **En ligne : [duel.enset.work](https://duel.enset.w
 - **Sécurité** : mots de passe et codes en empreintes scrypt, essais limités, cookies signés `HttpOnly`, CSP stricte sans
   `unsafe-inline`, Trusted Types, réponses identiques qu'un groupe existe ou non, passage forcé en HTTPS, service systemd isolé.
 - **Légèreté** : aucune bibliothèque, photos réduites dans le navigateur avant l'envoi (1440 px, puis 420 px pour l'aperçu).
+- **Vidéo sans service extérieur** : lecture et écriture du format MP4 en JavaScript, recompression H.264 par WebCodecs, et copie
+  sans perte quand la vidéo est déjà légère.
+- **Comptes rendus** : fichiers Word et PDF écrits sans bibliothèque.
+- **Live sans service extérieur** : WebCodecs dans le navigateur, WebSocket écrit à la main côté serveur, deux qualités d'image, chaque
+  spectateur reçoit celle que sa connexion supporte. Le serveur ne recompresse rien : il relaie et enregistre.
+- **Conversion isolée** : les documents sont changés en images par un service systemd à part, sans réseau ni accès aux données.
 - **Accessibilité** : clavier, lecteur d'écran, contrastes, thème clair et sombre, animations réduites respectées.
 
 ## Relais de secours (facultatif)
@@ -54,7 +71,7 @@ node --test test/                          # essais automatiques
 ```
 
 `ESSAI=1` autorise les cookies sans HTTPS : à ne jamais utiliser en ligne. Pour un vrai serveur Debian, voir `installer.sh` et
-`annuaire-groupe.service` (le site écoute en local, derrière un tunnel ou un proxy HTTPS qui fournit `X-Forwarded-Proto`).
+`annuaire-groupe.service` (LibreOffice et poppler-utils servent aux fichiers préparés ; le site écoute en local, derrière un tunnel ou un proxy HTTPS qui fournit `X-Forwarded-Proto`).
 
 Projet de Houzefa Savatra, développé avec l'assistance d'une IA.
 

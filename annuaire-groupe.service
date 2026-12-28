@@ -10,6 +10,10 @@ ExecStart=/opt/node/bin/node /opt/annuaire-groupe/serveur.js
 Environment=PORT=80
 StateDirectory=annuaire-groupe
 StateDirectoryMode=0700
+# fichiers préparés des lives : déposés ici, changés en pages par annuaire-conversion (compte isolé, sans réseau)
+Environment=CONVERSION=/var/lib/annuaire-conversion
+SupplementaryGroups=annuaire-conv
+ReadWritePaths=-/var/lib/annuaire-conversion
 UMask=0077
 Restart=always
 RestartSec=3
@@ -42,7 +46,7 @@ SystemCallArchitectures=native
 SystemCallFilter=@system-service
 SystemCallFilter=~@privileged @resources
 SystemCallErrorNumber=EPERM
-MemoryMax=200M
+MemoryMax=384M
 CPUQuota=90%
 TasksMax=40
 LimitNOFILE=8192

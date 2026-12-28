@@ -3,7 +3,7 @@
 // Sans dépendance : node:http + node:sqlite. Les contacts d'un groupe ne sont lisibles qu'avec son mot de passe ou son invitation.
 // Une fiche ne se modifie qu'avec le code personnel créé à l'inscription (gardé sous forme d'empreinte scrypt).
 const http = require('node:http'), fs = require('node:fs'), path = require('node:path'), crypto = require('node:crypto'), zlib = require('node:zlib'), { pipeline: relierFlux } = require('node:stream'), { pipeline } = require('node:stream/promises');
-const { DatabaseSync } = require('node:sqlite');
+const { DatabaseSync } = require('node:sqlite'), ouvrirLives = require('./live'), ouvrirSondages = require('./sondages');
 
 const ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';      // sans I, L, O, 0, 1 : faciles à confondre
 const JOUR = 86400000, PLUSIEURS = 5, PUBLIC = path.join(__dirname, 'public'), TUTORIELS = path.join(__dirname, 'tutoriels');
@@ -139,6 +139,11 @@ function creer({ dossier, essai = false, tutoriels = TUTORIELS }) {
       CREATE TABLE IF NOT EXISTS infos (id INTEGER PRIMARY KEY AUTOINCREMENT, groupe INTEGER NOT NULL REFERENCES groupes(id) ON DELETE CASCADE,
         fiche INTEGER REFERENCES fiches(id) ON DELETE SET NULL, titre TEXT NOT NULL, texte TEXT NOT NULL, cree INTEGER NOT NULL, modifie INTEGER NOT NULL);
       CREATE INDEX IF NOT EXISTS infos_groupe ON infos (groupe, id);
+      CREATE TABLE IF NOT EXISTS evenements (id INTEGER PRIMARY KEY AUTOINCREMENT, groupe INTEGER NOT NULL REFERENCES groupes(id) ON DELETE CASCADE, fiche INTEGER REFERENCES fiches(id) ON DELETE SET NULL,
+        titre TEXT NOT NULL, lieu TEXT NOT NULL, texte TEXT NOT NULL, debut INTEGER NOT NULL, fin INTEGER, journee INTEGER NOT NULL DEFAULT 0, cree INTEGER NOT NULL, modifie INTEGER NOT NULL);
+      CREATE INDEX IF NOT EXISTS evenements_groupe ON evenements (groupe, debut);
+      CREATE TABLE IF NOT EXISTS participe (evenement INTEGER NOT NULL REFERENCES evenements(id) ON DELETE CASCADE, fiche INTEGER NOT NULL REFERENCES fiches(id) ON DELETE CASCADE, cree INTEGER NOT NULL, PRIMARY KEY (evenement, fiche)) WITHOUT ROWID;
+      CREATE INDEX IF NOT EXISTS participe_fiche ON participe (fiche);
       CREATE TABLE IF NOT EXISTS vus (fiche INTEGER PRIMARY KEY REFERENCES fiches(id) ON DELETE CASCADE, groupe INTEGER NOT NULL REFERENCES groupes(id) ON DELETE CASCADE, message INTEGER NOT NULL);
       CREATE INDEX IF NOT EXISTS vus_groupe ON vus (groupe);
       CREATE TABLE IF NOT EXISTS reactions (message INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE, fiche INTEGER NOT NULL REFERENCES fiches(id) ON DELETE CASCADE, genre TEXT NOT NULL, cree INTEGER NOT NULL, PRIMARY KEY (message, fiche)) WITHOUT ROWID;
@@ -148,8 +153,15 @@ function creer({ dossier, essai = false, tutoriels = TUTORIELS }) {
       CREATE TABLE IF NOT EXISTS photos (fiche INTEGER PRIMARY KEY REFERENCES fiches(id) ON DELETE CASCADE, type TEXT NOT NULL, marque TEXT NOT NULL, corps BLOB NOT NULL);
       CREATE TABLE IF NOT EXISTS pieces (id TEXT PRIMARY KEY, message INTEGER NOT NULL UNIQUE REFERENCES messages(id) ON DELETE CASCADE, groupe INTEGER NOT NULL REFERENCES groupes(id) ON DELETE CASCADE,
         genre TEXT NOT NULL CHECK (genre IN ('image','voix','fichier')), type TEXT NOT NULL, nom TEXT NOT NULL, taille INTEGER NOT NULL, mini INTEGER NOT NULL DEFAULT 0, tmini TEXT, duree INTEGER, l INTEGER, h INTEGER, onde TEXT);
-      CREATE INDEX IF NOT EXISTS pieces_groupe ON pieces (groupe)`);
+      CREATE INDEX IF NOT EXISTS pieces_groupe ON pieces (groupe);
+      CREATE TABLE IF NOT EXISTS photos_infos (id TEXT PRIMARY KEY, info INTEGER REFERENCES infos(id) ON DELETE CASCADE, groupe INTEGER NOT NULL REFERENCES groupes(id) ON DELETE CASCADE, rang INTEGER NOT NULL DEFAULT 0, legende TEXT NOT NULL DEFAULT '',
+        type TEXT NOT NULL, nom TEXT NOT NULL, taille INTEGER NOT NULL, mini INTEGER NOT NULL DEFAULT 0, tmini TEXT, l INTEGER, h INTEGER, cree INTEGER NOT NULL);
+      CREATE INDEX IF NOT EXISTS photos_infos_info ON photos_infos (info, rang); CREATE INDEX IF NOT EXISTS photos_infos_groupe ON photos_infos (groupe);
+      CREATE TABLE IF NOT EXISTS pieces_fiches (id TEXT PRIMARY KEY, fiche INTEGER NOT NULL REFERENCES fiches(id) ON DELETE CASCADE, groupe INTEGER NOT NULL REFERENCES groupes(id) ON DELETE CASCADE, description TEXT NOT NULL DEFAULT '',
+        genre TEXT NOT NULL, type TEXT NOT NULL, nom TEXT NOT NULL, taille INTEGER NOT NULL, mini INTEGER NOT NULL DEFAULT 0, tmini TEXT, l INTEGER, h INTEGER, cree INTEGER NOT NULL);
+      CREATE INDEX IF NOT EXISTS pieces_fiches_fiche ON pieces_fiches (fiche, cree); CREATE INDEX IF NOT EXISTS pieces_fiches_groupe ON pieces_fiches (groupe)`);
     if (!db.prepare('PRAGMA table_info(messages)').all().some((c) => c.name === 'modifie')) db.exec('ALTER TABLE messages ADD COLUMN modifie INTEGER');
+    if (!db.prepare('PRAGMA table_info(fiches)').all().some((c) => c.name === 'masque')) db.exec('ALTER TABLE fiches ADD COLUMN masque INTEGER NOT NULL DEFAULT 0');
   });
   const CARNET = essai ? 'carnet' : '__Host-carnet';
   const signer = (t) => crypto.createHmac('sha256', reg('secret')).update(t).digest('base64url');
@@ -199,12 +211,12 @@ function creer({ dossier, essai = false, tutoriels = TUTORIELS }) {
   // ---- discussion du groupe --------------------------------------------------------
   const GARDES = 50000, PAGE = 50, LONG = 1000, vite = limiteur(8, 15000), beaucoup = limiteur(200, 3600000), signes = limiteur(25, 60000), debitSignes = limiteur(1500, 60000);
   const simplifier = (t) => String(t ?? '').normalize('NFD').replace(/\p{M}/gu, '').toLowerCase(); db.function('simple', { deterministic: true }, simplifier);      // « resume » trouve « Résumé »
-  const LIRE = 'SELECT m.id, m.fiche, m.site, m.texte, m.cree, m.modifie, f.nom, f.prenom, p.id AS pid, p.genre, p.nom AS pnom, p.taille, p.mini, p.duree, p.l, p.h, p.onde FROM messages m LEFT JOIN fiches f ON f.id=m.fiche LEFT JOIN pieces p ON p.message=m.id WHERE m.groupe=?';
+  const LIRE = `SELECT m.id, m.fiche, m.site, m.texte, m.cree, m.modifie, f.nom, f.prenom, p.id AS pid, CASE WHEN p.type LIKE 'video/%' THEN 'video' ELSE p.genre END AS genre, p.nom AS pnom, p.taille, p.mini, p.duree, p.l, p.h, p.onde FROM messages m LEFT JOIN fiches f ON f.id=m.fiche LEFT JOIN pieces p ON p.message=m.id WHERE m.groupe=?`;
   // une réaction par personne et par message ; les dessins sont ceux du site (symboles r-… de index.html)
   const REACTIONS = ['flamme', 'coeur', 'pouce', 'rire', 'etonne', 'bravo'], reagir = limiteur(40, 60000), lireReactions = db.prepare('SELECT r.genre, r.fiche, f.prenom, f.nom FROM reactions r JOIN fiches f ON f.id=r.fiche WHERE r.message=? ORDER BY r.cree, r.fiche');
   const reactions = (id) => lireReactions.all(id).map((r) => ({ genre: r.genre, fiche: r.fiche, qui: `${r.prenom} ${r.nom}` }));
   const enMessage = (x) => ({ id: x.id, fiche: x.fiche, nom: x.site ? 'Administrateur du site' : x.fiche ? x.nom : 'Ancien membre', prenom: x.fiche && !x.site ? x.prenom : '', texte: x.texte, date: x.cree, ...(x.modifie ? { modifie: true } : {}), ...(x.site ? { site: true } : {}), reactions: reactions(x.id),
-    ...(x.pid ? { piece: { id: x.pid, genre: x.genre, nom: x.pnom, taille: x.taille - x.mini, ...(x.genre === 'image' ? { l: x.l, h: x.h, mini: !!x.mini } : x.genre === 'voix' ? { duree: x.duree, onde: x.onde } : {}) } } : {}) });
+    ...(x.pid ? { piece: { id: x.pid, genre: x.genre, nom: x.pnom, taille: x.taille - x.mini, ...(x.genre === 'image' ? { l: x.l, h: x.h, mini: !!x.mini } : x.genre === 'video' ? { l: x.l, h: x.h, mini: !!x.mini, duree: x.duree } : x.genre === 'voix' ? { duree: x.duree, onde: x.onde } : {}) } } : {}) });
   function messages(g, avant) {
     const l = db.prepare(`${LIRE} AND m.id<? ORDER BY m.id DESC LIMIT ?`).all(g.id, avant || Number.MAX_SAFE_INTEGER, PAGE + 1);
     return { messages: l.slice(0, PAGE).reverse().map(enMessage), reste: l.length > PAGE };
@@ -222,7 +234,8 @@ function creer({ dossier, essai = false, tutoriels = TUTORIELS }) {
   const nettoyerTexte = (t) => String(t ?? '').normalize('NFC').replace(/\r\n?/g, '\n').replace(/[^\P{C}\n\u200d]/gu, '').replace(/[^\S\n]+/g, ' ').replace(/ ?\n ?/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
   // Infos importantes : lues par tous les membres, écrites et effacées par les gestionnaires seulement
   const lireVusInfos = db.prepare('SELECT fiche FROM vus_infos WHERE info=? ORDER BY quand, fiche');
-  const infos = (g) => db.prepare('SELECT i.*, f.nom, f.prenom FROM infos i LEFT JOIN fiches f ON f.id=i.fiche WHERE i.groupe=? ORDER BY i.id DESC').all(g.id).map((x) => ({ id: x.id, titre: x.titre, texte: x.texte, fiche: x.fiche, par: x.fiche ? `${x.prenom} ${x.nom}` : 'le gestionnaire', date: x.cree, modifie: x.modifie, vus: lireVusInfos.all(x.id).map((v) => v.fiche) }));
+  const lirePhotosInfo = db.prepare('SELECT id, legende, l, h, mini, taille FROM photos_infos WHERE info=? ORDER BY rang, id'), PHOTOS_INFO = 10;
+  const infos = (g) => db.prepare('SELECT i.*, f.nom, f.prenom FROM infos i LEFT JOIN fiches f ON f.id=i.fiche WHERE i.groupe=? ORDER BY i.id DESC').all(g.id).map((x) => ({ id: x.id, titre: x.titre, texte: x.texte, fiche: x.fiche, par: x.fiche ? `${x.prenom} ${x.nom}` : 'le gestionnaire', date: x.cree, modifie: x.modifie, vus: lireVusInfos.all(x.id).map((v) => v.fiche), photos: lirePhotosInfo.all(x.id).map((p) => ({ ...p, mini: !!p.mini })) }));
   /** La liste des membres a changé (fiche, rôle, photo) : les pages ouvertes la relisent. Plusieurs changements de suite ne font qu'une annonce. */
   const gensEnCours = new Map(); function gensChanges(id) { if (!gensEnCours.has(id)) gensEnCours.set(id, setTimeout(() => { gensEnCours.delete(id); diffuser({ id }, 'gens', {}); }, essai ? 20 : 400).unref()); }
   const PORTRAIT = 150000; async function lirePortrait(req) {
@@ -230,17 +243,49 @@ function creer({ dossier, essai = false, tutoriels = TUTORIELS }) {
     for await (const x of req) { n += x.length; if (n > PORTRAIT) throw new Refus(413, 'Cette photo est trop lourde.'); l.push(x); } const c = Buffer.concat(l), tete = Buffer.alloc(16); c.copy(tete, 0, 0, 16);
     const type = vraiType(tete); if (n < 100 || !['image/webp', 'image/jpeg'].includes(type)) throw new Refus(422, 'Cette image n’est pas lisible.'); return { type, corps: c };
   }
-  function verifierInfo(corps) {
+  /** Photos voulues pour une info, dans l'ordre : déposées juste avant par un gestionnaire du groupe, ou déjà sur cette info. Absent : rien ne change. */
+  function photosVoulues(g, corps, info) {
+    if (corps.photos === undefined) return info ? lirePhotosInfo.all(info).map((p) => ({ id: p.id, legende: p.legende })) : []; const l = corps.photos, vues = new Set();
+    if (!Array.isArray(l) || l.length > PHOTOS_INFO) throw new Refus(422, `${PHOTOS_INFO} photos au plus par info.`);
+    return l.map((p) => {
+      const legende = nettoyerTexte(p?.legende).replace(/\n+/g, ' '); if (typeof p?.id !== 'string' || vues.has(p.id) || !db.prepare('SELECT 1 FROM photos_infos WHERE id=? AND groupe=? AND (info IS NULL OR info=?)').get(p.id, g.id, info ?? -1)) throw new Refus(422, 'Une photo n’est plus là. Retirez-la, puis ajoutez-la de nouveau.');
+      if (legende.length > 200) throw new Refus(422, 'Une légende est trop longue : 200 caractères au plus.'); vues.add(p.id); return { id: p.id, legende };
+    });
+  }
+  const effacerPhotosInfo = (l) => { for (const p of l) { db.prepare('DELETE FROM photos_infos WHERE id=?').run(p.id); fs.rm(path.join(PIECES, String(p.groupe), p.id), { force: true }, () => {}); } };
+  function verifierInfo(corps, avecPhotos) {
     const i = { titre: nettoyerTexte(corps.titre).replace(/\n+/g, ' '), texte: nettoyerTexte(corps.texte) }, e = {};
     if (!i.titre) e.titre = 'Écrivez un titre.'; else if (i.titre.length > 100) e.titre = 'Ce titre est trop long : 100 caractères au plus.';
-    if (!i.texte) e.texte = 'Écrivez l’information.'; else if (i.texte.length > 2000) e.texte = 'Ce texte est trop long : 2 000 caractères au plus.';
+    if (!i.texte && !avecPhotos) e.texte = 'Écrivez l’information, ou ajoutez une photo.'; else if (i.texte.length > 2000) e.texte = 'Ce texte est trop long : 2 000 caractères au plus.';
     if (Object.keys(e).length) throw new Refus(422, 'Vérifiez les champs indiqués.', { erreurs: e }); return i;
+  }
+  // Programme : événements posés par les gestionnaires, lus par tous. Une journée entière est rangée à midi, pour garder le bon jour ailleurs dans le monde.
+  const finDe = (x) => x.fin || x.debut + (x.journee ? JOUR / 2 : 36e5);
+  function evenements(g) {
+    const depuis = Date.now() - 31 * JOUR, la = new Map(); for (const p of db.prepare('SELECT p.evenement, p.fiche FROM participe p JOIN evenements e ON e.id=p.evenement WHERE e.groupe=? AND e.debut>? ORDER BY p.cree, p.fiche').all(g.id, depuis)) { if (!la.has(p.evenement)) la.set(p.evenement, []); la.get(p.evenement).push(p.fiche); }
+    return db.prepare('SELECT e.*, f.nom, f.prenom FROM evenements e LEFT JOIN fiches f ON f.id=e.fiche WHERE e.groupe=? AND e.debut>? ORDER BY e.debut, e.id LIMIT 200').all(g.id, depuis)
+      .map((x) => ({ id: x.id, titre: x.titre, lieu: x.lieu, texte: x.texte, debut: x.debut, fin: x.fin, journee: !!x.journee, fiche: x.fiche, par: x.fiche ? `${x.prenom} ${x.nom}` : 'le gestionnaire', la: la.get(x.id) || [] }));
+  }
+  function verifierEvenement(corps, ancien) {
+    const v = { titre: nettoyerTexte(corps.titre).replace(/\n+/g, ' '), lieu: nettoyerTexte(corps.lieu).replace(/\n+/g, ' '), texte: nettoyerTexte(corps.texte), debut: corps.debut, fin: corps.fin ?? null, journee: corps.journee === true ? 1 : 0 }, e = {}, n = Date.now(), entier = (t) => Number.isSafeInteger(t) && t > 0;
+    if (v.journee) v.fin = null; if (!v.titre) e.titre = 'Donnez un titre.'; else if (v.titre.length > 100) e.titre = 'Ce titre est trop long : 100 caractères au plus.';
+    if (v.lieu.length > 160) e.lieu = 'Ce lieu est trop long : 160 caractères au plus.'; if (v.texte.length > 1000) e.texte = 'Ce texte est trop long : 1 000 caractères au plus.';
+    if (!entier(v.debut)) e.quand = 'Choisissez une date et une heure.'; else if (v.fin !== null && !(entier(v.fin) && v.fin > v.debut && v.fin - v.debut <= JOUR)) e.quand = 'L’heure de fin ne convient pas.';
+    else if (v.debut !== ancien?.debut && finDe(v) < n) e.quand = 'Cette date est déjà passée.'; else if (v.debut > n + 731 * JOUR) e.quand = 'Choisissez une date dans les deux ans.';
+    if (Object.keys(e).length) throw new Refus(422, 'Vérifiez les champs indiqués.', { erreurs: e }); return v;
+  }
+  /** Fichier d'agenda (RFC 5545), pour le calendrier du téléphone : un événement ou un live programmé. */
+  function agenda(res, g, x) {
+    const z = (t) => new Date(t).toISOString().replace(/[-:]|\.\d+/g, ''), dit = (t) => t.replace(/[\\;,]/g, '\\$&').replace(/\n/g, '\\n'), plier = (l) => { const o = []; let c = ''; for (const k of l) { if (Buffer.byteLength(c + k) > 73) { o.push(c); c = ' '; } c += k; } return [...o, c].join('\r\n'); };
+    const l = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Annuaires de groupe//FR', 'METHOD:PUBLISH', 'BEGIN:VEVENT', `UID:${x.uid}@${g.slug}.annuaire`, `DTSTAMP:${z(Date.now())}`, ...(x.journee ? [`DTSTART;VALUE=DATE:${z(x.debut).slice(0, 8)}`, `DTEND;VALUE=DATE:${z(x.debut + JOUR).slice(0, 8)}`] : [`DTSTART:${z(x.debut)}`, `DTEND:${z(finDe(x))}`]),
+      `SUMMARY:${dit(x.titre)}`, ...(x.lieu ? [`LOCATION:${dit(x.lieu)}`] : []), `DESCRIPTION:${dit([x.texte, g.nom].filter(Boolean).join('\n\n'))}`, 'BEGIN:VALARM', 'ACTION:DISPLAY', `DESCRIPTION:${dit(x.titre)}`, x.journee ? 'TRIGGER:-PT12H' : 'TRIGGER:-PT30M', 'END:VALARM', 'END:VEVENT', 'END:VCALENDAR'];
+    res.writeHead(200, { 'Content-Type': 'text/calendar; charset=utf-8', 'Cache-Control': 'no-store', 'Content-Disposition': `attachment; filename="${x.uid}.ics"` }); res.end(`${l.map(plier).join('\r\n')}\r\n`);
   }
   // Messages en direct : une liaison ouverte par page. Le droit d'accès est revérifié avant chaque envoi et toutes les 25 secondes.
   const liaisons = new Set();
   function encoreMembre(l) { const g = parSlug.get(l.slug); return !!g && g.id === l.groupe && voirGroupe(g, lireCarnet(l.req), estSite(l.req)).acces; }
   function envoyerA(l, t) { if (!encoreMembre(l) || l.res.writableLength > 65536) { liaisons.delete(l); l.res.end(); return; } l.res.write(t); }
-  function diffuser(g, genre, o) { const t = `event: ${genre}\ndata: ${JSON.stringify(o)}\n\n`; for (const l of [...liaisons]) if (l.groupe === g.id) envoyerA(l, t); }
+  let arret = false; function diffuser(g, genre, o) { if (arret) return; const t = `event: ${genre}\ndata: ${JSON.stringify(o)}\n\n`; for (const l of [...liaisons]) if (l.groupe === g.id) envoyerA(l, t); }
   setInterval(() => { for (const l of [...liaisons]) envoyerA(l, ': la\n\n'); }, 25000).unref();
   function relier(req, res, g, ip) {
     const memes = [...liaisons].filter((l) => l.ip === ip);
@@ -256,7 +301,7 @@ function creer({ dossier, essai = false, tutoriels = TUTORIELS }) {
   function annoncerPresents(id, delai) {
     const fin = Date.now() + delai, m = minuteurs.get(id); if (m && m.fin <= fin) { m.encore = Math.max(m.encore || 0, fin); return; } clearTimeout(m?.t);
     const x = { fin, encore: Math.max(m?.fin || 0, m?.encore || 0) }; minuteurs.set(id, x);
-    x.t = setTimeout(() => { minuteurs.delete(id); const l = presents(id), t = l.join(); if (![...liaisons].some((y) => y.groupe === id)) dernierDit.delete(id); else if (dernierDit.get(id) !== t) { dernierDit.set(id, t); diffuser({ id }, 'presents', l); } if (x.encore > Date.now()) annoncerPresents(id, x.encore - Date.now()); }, delai); x.t.unref();
+    x.t = setTimeout(() => { minuteurs.delete(id); if (arret) return; const l = presents(id), t = l.join(); if (![...liaisons].some((y) => y.groupe === id)) dernierDit.delete(id); else if (dernierDit.get(id) !== t) { dernierDit.set(id, t); diffuser({ id }, 'presents', l); } if (x.encore > Date.now()) annoncerPresents(id, x.encore - Date.now()); }, delai); x.t.unref();
   }
 
   // ---- fichiers de la page ------------------------------------------------------
@@ -311,49 +356,81 @@ function creer({ dossier, essai = false, tutoriels = TUTORIELS }) {
   function vraiType(o) {
     const t = o.toString('latin1');
     if (t.startsWith('\xff\xd8\xff')) return 'image/jpeg'; if (t.startsWith('\x89PNG\r\n')) return 'image/png'; if (/^GIF8[79]a/.test(t)) return 'image/gif'; if (/^RIFF[^]{4}WEBP/.test(t)) return 'image/webp';
-    if (t.startsWith('\x1aE\xdf\xa3')) return 'audio/webm'; if (t.startsWith('OggS')) return 'audio/ogg'; if (t.slice(4, 8) === 'ftyp') return 'audio/mp4'; if (t.startsWith('MZ') || t.startsWith('\x7fELF')) return 'programme'; return '';
+    if (t.startsWith('\x1aE\xdf\xa3')) return 'audio/webm'; if (t.startsWith('OggS')) return 'audio/ogg'; if (t.slice(4, 8) === 'ftyp') return 'audio/mp4'; if (t.startsWith('%PDF-')) return 'application/pdf'; if (t.startsWith('MZ') || t.startsWith('\x7fELF')) return 'programme'; return '';
   }
-  async function recevoirPiece(req, g, q, site, url) {
-    memeOrigine(req); if (!/^application\/octet-stream\b/.test(req.headers['content-type'] || '')) throw new Refus(415, 'Demande refusée.');
-    if (!q.fiche && !q.site) throw new Refus(403, 'Ajoutez votre fiche pour participer à la discussion.');
-    const u = (c) => url.searchParams.get(c) || '', nb = (c, max) => { const n = Number(u(c)); return Number.isInteger(n) && n > 0 && n <= max ? n : 0; }, genre = u('genre'), k = q.fiche ? `f${q.fiche.id}` : `s${site.id}`;
+  /** Reçoit une pièce au fil de l'eau : type vérifié d'après son contenu, poids limité, rangée seulement si elle est entière. */
+  const pourOctets = (req) => { memeOrigine(req); if (!/^application\/octet-stream\b/.test(req.headers['content-type'] || '')) throw new Refus(415, 'Demande refusée.'); };
+  const LOURD_VIDEO = 25;                    // déjà réduite par la page avant l'envoi ; rangée comme un fichier de type video/…, pour garder la table telle qu'elle est
+  async function recueillir(req, url, k, { d, genres, lourd, avant, programmes, serie }) {
+    pourOctets(req); const u = (c) => url.searchParams.get(c) || '', nb = (c, max) => { const n = Number(u(c)); return Number.isInteger(n) && n > 0 && n <= max ? n : 0; }, genre = u('genre');
     const texte = nettoyerTexte(u('texte')), nom = nettoyerTexte(u('nom')).replace(/[\n/\\:*?"<>|]+/g, ' ').replace(/^[. ]+/, '').trim().replace(/^(.{90}).*?(\.\w{1,8})?$/u, '$1$2') || 'fichier';
-    const taille = Number(req.headers['content-length']), mini = genre === 'image' ? nb('mini', 120000) : 0;
-    if (!['image', 'voix', 'fichier'].includes(genre)) throw new Refus(422, 'Demande refusée.');
+    const taille = Number(req.headers['content-length']), film = genre === 'video', mini = genre === 'image' || film ? nb('mini', 120000) : 0;
+    if (!genres.includes(genre)) throw new Refus(422, 'Demande refusée.');
     if (texte.length > LONG) throw new Refus(422, `Ce message est trop long : ${LONG} caractères au plus.`);
-    if (!Number.isInteger(taille) || taille <= mini) throw new Refus(422, `« ${nom} » est vide.`); if (taille - mini > POIDS) throw new Refus(413, `« ${nom} » est trop lourd : 15 Mo au plus.`);
-    if (genre === 'fichier' && PROGRAMMES.test(nom)) throw new Refus(422, REFUS_PROGRAMME);
-    if (vite.bloque(k) || beaucoup.bloque(k) || parHeure.bloque(k) || (envois.get(k) || 0) >= 3 || envois.size >= 30) throw new Refus(429, 'Trop d’envois d’un coup. Attendez un instant.');
-    const somme = (sql, ...x) => db.prepare(`SELECT COALESCE(SUM(taille),0) n FROM pieces ${sql}`).get(...x).n, disque = fs.statfsSync(dossier);
-    if (somme('WHERE groupe=?', g.id) + taille > PAR_GROUPE) throw new Refus(507, 'Votre groupe a rempli son espace de 1 Go. Effacez d’anciens fichiers pour en envoyer d’autres.');
-    if (somme('') + taille > EN_TOUT || disque.bavail * disque.bsize < (essai ? 50 : 15360) * MO) throw new Refus(507, 'Le site n’a plus de place pour les fichiers. Prévenez son administrateur.');
+    if (!Number.isInteger(taille) || taille <= mini) throw new Refus(422, `« ${nom} » est vide.`); const plafond = film ? LOURD_VIDEO : lourd; if (taille - mini > plafond * MO) throw new Refus(413, `« ${nom} » est trop lourd : ${plafond} Mo au plus.`);
+    if (!programmes && genre === 'fichier' && PROGRAMMES.test(nom)) throw new Refus(422, REFUS_PROGRAMME);
+    if ((!serie && vite.bloque(k)) || beaucoup.bloque(k) || parHeure.bloque(k) || (envois.get(k) || 0) >= 3 || envois.size >= 30) throw new Refus(429, 'Trop d’envois d’un coup. Attendez un instant.');
+    avant?.(taille);
     vite.noter(k); beaucoup.noter(k); parHeure.noter(k); envois.set(k, (envois.get(k) || 0) + 1);
-    const id = crypto.randomBytes(16).toString('hex'), d = path.join(PIECES, String(g.id)), tmp = path.join(d, `${id}.tmp`), chemin = path.join(d, id); fs.mkdirSync(d, { recursive: true, mode: 0o700 });
+    const id = crypto.randomBytes(16).toString('hex'), tmp = path.join(d, `${id}.tmp`), chemin = path.join(d, id); fs.mkdirSync(d, { recursive: true, mode: 0o700 });
     try {
       let recu = 0; req.setTimeout(45000, () => req.destroy());                                    // plus rien depuis 45 s : envoi abandonné
       await pipeline(req, async function* (flux) { for await (const x of flux) { recu += x.length; if (recu > taille) throw new Refus(413, 'Envoi trop lourd.'); yield x; } }, fs.createWriteStream(tmp, { mode: 0o600 }));
       if (recu !== taille) throw new Refus(400, 'L’envoi a été coupé. Réessayez.');
       const f = fs.openSync(tmp, 'r'), lire = (ou) => { const o = Buffer.alloc(16); fs.readSync(f, o, 0, 16, ou); return vraiType(o); }; let type, tmini = null; try { type = lire(mini); if (mini) tmini = lire(0); } finally { fs.closeSync(f); }
-      if (type === 'programme') throw new Refus(422, REFUS_PROGRAMME);
+      if (type === 'programme' && !programmes) throw new Refus(422, REFUS_PROGRAMME);
       if (genre === 'image' && (!type.startsWith('image/') || (mini && !['image/webp', 'image/jpeg'].includes(tmini)))) throw new Refus(422, `« ${nom} » n’est pas une image lisible.`);
+      if (film) { if (!['audio/mp4', 'audio/webm'].includes(type) || (mini && !['image/webp', 'image/jpeg'].includes(tmini))) throw new Refus(422, `« ${nom} » n’est pas une vidéo lisible.`); type = type.replace('audio', 'video'); }
       if (genre === 'voix' && !type.startsWith('audio/')) throw new Refus(422, 'Cet enregistrement n’est pas lisible.');
-      if (!db.prepare('SELECT 1 FROM groupes WHERE id=?').get(g.id)) throw new Refus(404, 'Ce groupe n’existe plus.');
-      fs.renameSync(tmp, chemin); db.exec('BEGIN');
-      try {
-        const n = Number(db.prepare('INSERT INTO messages (groupe,fiche,site,texte,cree) VALUES (?,(SELECT id FROM fiches WHERE id=?),?,?,?)').run(g.id, q.fiche?.id ?? null, q.fiche ? 0 : 1, texte, Date.now()).lastInsertRowid);
-        db.prepare('INSERT INTO pieces (id,message,groupe,genre,type,nom,taille,mini,tmini,duree,l,h,onde) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)').run(id, n, g.id, genre, genre === 'fichier' ? 'application/octet-stream' : type, nom, taille, mini, tmini,
-          genre === 'voix' ? nb('duree', 360000) : null, genre === 'image' ? nb('l', 20000) || null : null, genre === 'image' ? nb('h', 20000) || null : null, genre === 'voix' && /^\d{1,60}$/.test(u('onde')) ? u('onde') : null);
-        db.exec('COMMIT'); return n;
-      } catch (e) { db.exec('ROLLBACK'); fs.rmSync(chemin, { force: true }); throw e; }
+      fs.renameSync(tmp, chemin); return { id, chemin, texte, genre: film ? 'fichier' : genre, nom, taille, mini, tmini, type: genre === 'fichier' ? 'application/octet-stream' : type, vrai: type, duree: genre === 'voix' ? nb('duree', 360000) : film ? nb('duree', 1200000) || null : null, l: genre === 'image' || film ? nb('l', 20000) || null : null, h: genre === 'image' || film ? nb('h', 20000) || null : null, onde: genre === 'voix' && /^\d{1,60}$/.test(u('onde')) ? u('onde') : null };
     } catch (e) {
       fs.rmSync(tmp, { force: true }); if (e instanceof Refus) throw e; if (['ERR_STREAM_PREMATURE_CLOSE', 'ECONNRESET', 'ABORT_ERR'].includes(e.code)) throw new Refus(400, 'L’envoi a été coupé. Réessayez.'); throw e;
     } finally { const n = envois.get(k) - 1; if (n > 0) envois.set(k, n); else envois.delete(k); }
   }
+  function placePour(g, taille) {
+    const somme = (sql, ...x) => ['pieces', 'photos_infos', 'pieces_fiches'].reduce((t, n) => t + db.prepare(`SELECT COALESCE(SUM(taille),0) n FROM ${n} ${sql}`).get(...x).n, 0), disque = fs.statfsSync(dossier);
+    if (somme('WHERE groupe=?', g.id) + taille > PAR_GROUPE) throw new Refus(507, 'Votre groupe a rempli son espace de 1 Go. Effacez d’anciens fichiers pour en envoyer d’autres.');
+    if (somme('') + taille > EN_TOUT || disque.bavail * disque.bsize < (essai ? 50 : 15360) * MO) throw new Refus(507, 'Le site n’a plus de place pour les fichiers. Prévenez son administrateur.');
+  }
+  // ---- fichiers joints à une fiche : images et PDF, chacun avec sa description. Lisibles seulement par leur propriétaire et par les gestionnaires.
+  const PAR_FICHE = 10, LOURD_FICHE = 5, lireFichiers = db.prepare('SELECT id, description, genre, nom, taille, mini, l, h FROM pieces_fiches WHERE fiche=? ORDER BY cree, id'), fichiersDe = (id) => lireFichiers.all(id).map((x) => ({ ...x, mini: !!x.mini }));
+  const decrireFichier = (t) => { const d = nettoyerTexte(t).replace(/\n+/g, ' '); if (d.length > 200) throw new Refus(422, 'Cette description est trop longue : 200 caractères au plus.'); return d; };
+  async function recevoirFichier(req, g, q, url) {
+    if (!q.fiche) throw new Refus(403, 'Ajoutez votre fiche d’abord.'); const description = decrireFichier(url.searchParams.get('texte') || '');
+    const x = await recueillir(req, url, `f${q.fiche.id}`, { d: path.join(PIECES, String(g.id)), genres: ['image', 'fichier'], lourd: LOURD_FICHE, serie: true, avant: (taille) => { if (lireFichiers.all(q.fiche.id).length >= PAR_FICHE) throw new Refus(422, `${PAR_FICHE} fichiers au plus par fiche. Effacez-en un pour ajouter celui-ci.`); placePour(g, taille); } });
+    try {
+      if (x.genre === 'fichier' && x.vrai !== 'application/pdf') throw new Refus(422, `« ${x.nom} » n’est ni une image ni un PDF.`);
+      db.prepare('INSERT INTO pieces_fiches (id,fiche,groupe,description,genre,type,nom,taille,mini,tmini,l,h,cree) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)').run(x.id, q.fiche.id, g.id, description, x.genre, x.vrai, x.nom, x.taille, x.mini, x.tmini, x.l, x.h, Date.now());
+    } catch (e) { fs.rmSync(x.chemin, { force: true }); if (/FOREIGN KEY/.test(e.message)) throw new Refus(404, 'Cette fiche n’existe plus.'); throw e; }
+    gensChanges(g.id); return { id: x.id, fichiers: fichiersDe(q.fiche.id) };
+  }
+  const effacerFichiers = (g, l) => { for (const x of l) { db.prepare('DELETE FROM pieces_fiches WHERE id=?').run(x.id); fs.rm(path.join(PIECES, String(g.id), x.id), { force: true }, () => {}); } };
+  /** Photo d'une info : déposée avant la publication, rattachée quand l'info est enregistrée. Celles qui n'ont servi à rien partent au bout d'un jour. */
+  async function recevoirPhotoInfo(req, g, q, site, url) {
+    effacerPhotosInfo(db.prepare('SELECT id, groupe FROM photos_infos WHERE info IS NULL AND cree<?').all(Date.now() - 86400000)); if (db.prepare('SELECT COUNT(*) n FROM photos_infos WHERE groupe=? AND info IS NULL').get(g.id).n >= 60) throw new Refus(429, 'Trop de photos en attente. Publiez d’abord cette info.');
+    const x = await recueillir(req, url, q.fiche ? `f${q.fiche.id}` : `g${site?.id ?? g.id}`, { d: path.join(PIECES, String(g.id)), genres: ['image'], lourd: 15, serie: true, avant: (taille) => placePour(g, taille) });
+    try { db.prepare('INSERT INTO photos_infos (id,groupe,type,nom,taille,mini,tmini,l,h,cree) VALUES (?,?,?,?,?,?,?,?,?,?)').run(x.id, g.id, x.type, x.nom, x.taille, x.mini, x.tmini, x.l, x.h, Date.now()); } catch (e) { fs.rmSync(x.chemin, { force: true }); if (/FOREIGN KEY/.test(e.message)) throw new Refus(404, 'Ce groupe n’existe plus.'); throw e; }
+    return { id: x.id, l: x.l, h: x.h, mini: !!x.mini, legende: '' };
+  }
+  async function recevoirPiece(req, g, q, site, url) {
+    pourOctets(req); if (!q.fiche && !q.site) throw new Refus(403, 'Ajoutez votre fiche pour participer à la discussion.');
+    const x = await recueillir(req, url, q.fiche ? `f${q.fiche.id}` : `s${site.id}`, { d: path.join(PIECES, String(g.id)), genres: ['image', 'voix', 'fichier', 'video'], lourd: 15, avant: (taille) => placePour(g, taille) });
+    try {
+      if (!db.prepare('SELECT 1 FROM groupes WHERE id=?').get(g.id)) throw new Refus(404, 'Ce groupe n’existe plus.');
+      return transaction(() => {
+        const n = Number(db.prepare('INSERT INTO messages (groupe,fiche,site,texte,cree) VALUES (?,(SELECT id FROM fiches WHERE id=?),?,?,?)').run(g.id, q.fiche?.id ?? null, q.fiche ? 0 : 1, x.texte, Date.now()).lastInsertRowid);
+        db.prepare('INSERT INTO pieces (id,message,groupe,genre,type,nom,taille,mini,tmini,duree,l,h,onde) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)').run(x.id, n, g.id, x.genre, x.type, x.nom, x.taille, x.mini, x.tmini, x.duree, x.l, x.h, x.onde); return n;
+      });
+    } catch (e) { fs.rmSync(x.chemin, { force: true }); throw e; }
+  }
   function envoyerPiece(req, res, g, id, mini, url) {
-    const x = db.prepare('SELECT * FROM pieces WHERE id=? AND groupe=?').get(id, g.id); if (!x || (mini && !x.mini)) throw new Refus(404, 'Ce fichier a été effacé.');
-    const joint = !mini && (x.genre === 'fichier' || url.searchParams.has('telecharger')), sur = x.nom.normalize('NFD').replace(/[^\x20-\x7e]|["\\]/g, '');
-    envoyerFichier(req, res, { chemin: path.join(PIECES, String(g.id), x.id), debut: mini ? 0 : x.mini, taille: mini ? x.mini : x.taille - x.mini, type: mini ? x.tmini : x.type, etag: `"${x.id.slice(0, 16)}${mini ? 'm' : ''}"`, cache: 'private, max-age=604800, immutable, no-transform',
-      plus: { 'Content-Security-Policy': "default-src 'none'; sandbox", 'Content-Disposition': `${joint ? 'attachment' : 'inline'}; filename="${sur || 'fichier'}"; filename*=UTF-8''${encodeURIComponent(x.nom).replace(/['()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`)}` } });
+    const x = db.prepare('SELECT * FROM pieces WHERE id=? AND groupe=?').get(id, g.id); if (!x) throw new Refus(404, 'Ce fichier a été effacé.'); servirPiece(req, res, x, path.join(PIECES, String(g.id), x.id), mini, url);
+  }
+  function servirPiece(req, res, x, chemin, mini, url, prive) {
+    if (mini && !x.mini) throw new Refus(404, 'Ce fichier a été effacé.');
+    const joint = !mini && ((x.genre === 'fichier' && !x.type.startsWith('video/')) || url.searchParams.has('telecharger')), sur = x.nom.normalize('NFD').replace(/[^\x20-\x7e]|["\\]/g, '');
+    envoyerFichier(req, res, { chemin, debut: mini ? 0 : x.mini, taille: mini ? x.mini : x.taille - x.mini, type: mini ? x.tmini : x.type, etag: `"${x.id.slice(0, 16)}${mini ? 'm' : ''}"`, cache: prive ? 'private, no-store, no-transform' : 'private, max-age=604800, immutable, no-transform',
+      plus: { 'Content-Security-Policy': x.type === 'application/pdf' ? "default-src 'none'; object-src 'self'; style-src 'unsafe-inline'; frame-ancestors 'none'" : "default-src 'none'; sandbox", 'Content-Disposition': `${joint ? 'attachment' : 'inline'}; filename="${sur || 'fichier'}"; filename*=UTF-8''${encodeURIComponent(x.nom).replace(/['()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`)}` } });
   }
   const oterPiece = (g, message) => { const x = db.prepare('SELECT id FROM pieces WHERE message=? AND groupe=?').get(message, g.id); if (x) fs.rm(path.join(PIECES, String(g.id), x.id), { force: true }, () => {}); };
   const modele = page.corps.toString('utf8').split(/\{\{(\w+)\}\}/);         // texte, nom, texte, nom…
@@ -377,8 +454,8 @@ function creer({ dossier, essai = false, tutoriels = TUTORIELS }) {
 
   const entetes = {
     'X-Robots-Tag': 'noindex, nofollow, noarchive', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer', 'X-Frame-Options': 'DENY',
-    'Strict-Transport-Security': 'max-age=31536000', 'Permissions-Policy': 'camera=(), microphone=(self), geolocation=()', 'Cross-Origin-Opener-Policy': 'same-origin', 'Cross-Origin-Resource-Policy': 'same-origin', 'X-Permitted-Cross-Domain-Policies': 'none',
-    'Content-Security-Policy': "default-src 'none'; script-src 'self' 'sha256-" + crypto.createHash('sha256').update(theme).digest('base64') + "'; style-src 'self'; font-src 'self'; img-src 'self' data:; media-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'; object-src 'none'; require-trusted-types-for 'script'; trusted-types 'none'",
+    'Strict-Transport-Security': 'max-age=31536000', 'Permissions-Policy': 'camera=(self), microphone=(self), geolocation=()', 'Cross-Origin-Opener-Policy': 'same-origin', 'Cross-Origin-Resource-Policy': 'same-origin', 'X-Permitted-Cross-Domain-Policies': 'none',
+    'Content-Security-Policy': "default-src 'none'; script-src 'self' 'sha256-" + crypto.createHash('sha256').update(theme).digest('base64') + "'; style-src 'self'; font-src 'self'; img-src 'self' data:; media-src 'self' blob:; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'; object-src 'none'; require-trusted-types-for 'script'; trusted-types 'none'",
   };
   const cookies = (req) => Object.fromEntries(String(req.headers.cookie || '').split(/;\s*/).map((c) => { const i = c.indexOf('='); return [c.slice(0, i), c.slice(i + 1)]; }));
   const cookie = (n, v, jours, strict) => `${n}=${v}; Path=/; HttpOnly; SameSite=${strict ? 'Strict' : 'Lax'}; Max-Age=${Math.round(jours * 86400)}${essai ? '' : '; Secure'}`;
@@ -414,9 +491,12 @@ function creer({ dossier, essai = false, tutoriels = TUTORIELS }) {
   }
   const collator = new Intl.Collator('fr', { sensitivity: 'base', numeric: true });
   const combien = (g) => db.prepare('SELECT COUNT(*) n FROM fiches WHERE groupe=?').get(g.id).n;
-  function toutes(g) {
-    const p = new Map(db.prepare('SELECT f.id, f.nom, f.prenom, f.gestionnaire, p.marque photo FROM fiches f LEFT JOIN photos p ON p.fiche=f.id WHERE f.groupe=?').all(g.id).map((x) => [x.id, { id: x.id, nom: x.nom, prenom: x.prenom, telephones: [], emails: [], ...(x.gestionnaire ? { gestionnaire: true } : {}), ...(x.photo ? { photo: x.photo } : {}) }]));
-    for (const j of db.prepare('SELECT * FROM coord WHERE groupe=? ORDER BY rang').all(g.id)) if (j.genre === 't') p.get(j.fiche)?.telephones.push({ numero: j.valeur, affiche: afficherTelephone(j.valeur) }); else p.get(j.fiche)?.emails.push(j.valeur);
+  /** Les fiches du groupe, telles que « q » a le droit de les voir. Numéros et e-mails masqués : seuls leur propriétaire et les gestionnaires les reçoivent. */
+  function toutes(g, q) {
+    const tout = !q || q.admin || q.nomme, tait = (f) => { const p1 = p.get(f); return !p1 || (p1.masque && !tout && f !== q.fiche?.id); };
+    const p = new Map(db.prepare('SELECT f.id, f.nom, f.prenom, f.gestionnaire, f.masque, p.marque photo FROM fiches f LEFT JOIN photos p ON p.fiche=f.id WHERE f.groupe=?').all(g.id).map((x) => [x.id, { id: x.id, nom: x.nom, prenom: x.prenom, telephones: [], emails: [], ...(x.gestionnaire ? { gestionnaire: true } : {}), ...(x.masque ? { masque: true } : {}), ...(x.photo ? { photo: x.photo } : {}) }]));
+    for (const j of db.prepare('SELECT * FROM coord WHERE groupe=? ORDER BY rang').all(g.id)) if (tait(j.fiche)) continue; else if (j.genre === 't') p.get(j.fiche).telephones.push({ numero: j.valeur, affiche: afficherTelephone(j.valeur) }); else p.get(j.fiche).emails.push(j.valeur);
+    if (q && (tout || q.fiche)) for (const x of db.prepare('SELECT fiche, COUNT(*) n FROM pieces_fiches WHERE groupe=? GROUP BY fiche').all(g.id)) if ((tout || x.fiche === q.fiche?.id) && p.has(x.fiche)) p.get(x.fiche).fichiers = x.n;
     return [...p.values()].sort((a, b) => collator.compare(a.nom, b.nom) || collator.compare(a.prenom, b.prenom));
   }
   /** Ce qu'une page reçoit : rien du tout sans accès, pas même l'existence du groupe. */
@@ -434,7 +514,7 @@ function creer({ dossier, essai = false, tutoriels = TUTORIELS }) {
   function etat(g, q) {
     if (!q.acces) return { acces: false };
     return { acces: true, groupe: { slug: g.slug, nom: g.nom, detail: g.detail }, admin: q.admin, ...(q.site ? { site: true } : {}), ...(q.createur ? { createur: true } : {}), ...(q.nomme ? { nomme: true } : {}),
-      moi: q.fiche?.id ?? null, ...(q.fiche && autresFiches(q.fiche).length ? { ailleurs: autresFiches(q.fiche).length } : {}), ...(!q.fiche && q.ailleurs ? { reprise: q.ailleurs } : {}), contacts: toutes(g), infos: infos(g), invitation: cleInvitation(g) };
+      moi: q.fiche?.id ?? null, ...(q.fiche && autresFiches(q.fiche).length ? { ailleurs: autresFiches(q.fiche).length } : {}), ...(!q.fiche && q.ailleurs ? { reprise: q.ailleurs } : {}), contacts: toutes(g, q), infos: infos(g), evenements: evenements(g), lives: lives.liste(g, q), sondages: sondages.liste(g, q), invitation: cleInvitation(g) };
   }
   function nouvelleErreurNom(g, id = 0) { const x = parNom.get(cleNom(g.nom)); return x && x.id !== id ? 'Un groupe porte déjà ce nom. Ajoutez une précision, par exemple l’année.' : null; }
   function supprimerGroupe(g) { db.prepare('DELETE FROM groupes WHERE id=?').run(g.id); fs.rm(path.join(PIECES, String(g.id)), { recursive: true, force: true }, () => {}); }
@@ -450,19 +530,22 @@ function creer({ dossier, essai = false, tutoriels = TUTORIELS }) {
 
   function csv(res, nom, groupes, avecGroupe = false) {
     const cel = (v) => `"${(/^[=+\-@\t]/.test(v) ? `(${v})` : v).replace(/"/g, '""')}"`;     // jamais lu comme une formule par le tableur
-    const t = groupes.flatMap((g) => toutes(g).map((f) => ({ g, ...f }))), nt = Math.max(1, ...t.map((f) => f.telephones.length)), ne = Math.max(1, ...t.map((f) => f.emails.length));
+    const t = groupes.flatMap((g) => toutes(g).map((f) => ({ g, ...f }))), nt = Math.max(1, ...t.map((f) => f.telephones.length)), ne = Math.max(1, ...t.map((f) => f.emails.length)), cache = t.some((f) => f.masque);
     const col = (titre, n) => Array.from({ length: n }, (_, i) => (n > 1 ? `${titre} ${i + 1}` : titre));
-    const lignes = [[...(avecGroupe ? ['Groupe'] : []), 'Nom', 'Prénom', ...col('Téléphone', nt), ...col('E-mail', ne)],
-      ...t.map((f) => [...(avecGroupe ? [f.g.nom] : []), f.nom, f.prenom, ...col('', nt).map((_, i) => f.telephones[i]?.affiche || ''), ...col('', ne).map((_, i) => f.emails[i] || '')])];
+    const lignes = [[...(avecGroupe ? ['Groupe'] : []), 'Nom', 'Prénom', ...col('Téléphone', nt), ...col('E-mail', ne), ...(cache ? ['Visibilité'] : [])],
+      ...t.map((f) => [...(avecGroupe ? [f.g.nom] : []), f.nom, f.prenom, ...col('', nt).map((_, i) => f.telephones[i]?.affiche || ''), ...col('', ne).map((_, i) => f.emails[i] || ''), ...(cache ? [f.masque ? 'Gestionnaires seulement' : 'Tout le groupe'] : [])])];
     res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8', 'Cache-Control': 'no-store', 'Content-Disposition': `attachment; filename="${nom}.csv"` });
     res.end('\ufeff' + lignes.map((l) => l.map(cel).join(';')).join('\r\n') + '\r\n');
   }
+
+  const sondages = ouvrirSondages({ db, essai, Refus, limiteur, nettoyerTexte, diffuser });
+  const lives = ouvrirLives({ db, dossier, essai, Refus, limiteur, nettoyerTexte, diffuser, envoyerFichier, recueillir, servirPiece, adresse, memeOrigine, voir: (req, slug) => { const g = parSlug.get(slug); return g ? { g, q: voirGroupe(g, lireCarnet(req), estSite(req)) } : null; } });
 
   async function api(req, res, url) {
     const json = (o, statut = 200, plus = {}) => { res.writeHead(statut, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', ...plus }); res.end(JSON.stringify(o)); };
     const m = req.method, p = url.pathname, ip = adresse(req), carnet = lireCarnet(req);
     if (!['GET', 'POST', 'PUT', 'DELETE'].includes(m)) throw new Refus(405, 'Demande refusée.');
-    const corps = m === 'GET' || (m === 'POST' && /^\/api\/g\/[a-z0-9-]{1,60}\/pieces$/.test(p)) || (m === 'PUT' && /^\/api\/g\/[a-z0-9-]{1,60}\/photo$/.test(p)) ? {} : await lireCorps(req);      // une pièce jointe est lue au fil de l'eau, plus loin
+    const corps = m === 'GET' || (m === 'POST' && /^\/api\/g\/[a-z0-9-]{1,60}(?:\/pieces|\/fichiers|\/infos\/photos|\/lives\/\d{1,12}\/(?:pieces|documents))$/.test(p)) || (m === 'PUT' && /^\/api\/g\/[a-z0-9-]{1,60}\/photo$/.test(p)) ? {} : await lireCorps(req);      // une pièce jointe est lue au fil de l'eau, plus loin
 
     /** Mot de passe du groupe ou de gestion : renvoie le rôle, bloque après plusieurs erreurs. Même réponse si le groupe n'existe pas. */
     async function verifierEntree(g, mdp, invitation) {
@@ -557,10 +640,12 @@ function creer({ dossier, essai = false, tutoriels = TUTORIELS }) {
     const rendre = (carnetNeuf, statut = 200, g1 = g) => json(etat(g1, voirComme(g1, carnetNeuf)), statut, carnetNeuf === carnet ? {} : { 'Set-Cookie': poserCarnet(carnetNeuf) });
 
     if (m === 'GET' && a === '/etat') return rendre(carnet);
-    if (m === 'GET' && a === '/export.csv') { exiger(q.acces); return csv(res, `contacts-${g.slug}`, [g]); }          // tous les membres peuvent garder une copie
+    if (m === 'GET' && a === '/export.csv') { exiger(q.acces); exiger(q.admin); return csv(res, `contacts-${g.slug}`, [g]); }          // les gestionnaires seulement : la liste contient aussi les infos masquées
     if (m === 'POST' && a === '/sortir') { const c = { ...carnet }; delete c[g.id]; return rendre(c); }
 
     exiger(q.acces);
+    if (/^\/lives(\/|$)/.test(a)) return await lives.route({ m, a, g, q, corps, req, res, json, site, url });
+    if (/^\/sondages(\/|$)/.test(a)) return await sondages.route({ m, a, g, q, corps, res, json });
     if (m === 'POST' && a === '/fiche') {
       if (q.fiche) throw new Refus(409, 'Vous avez déjà une fiche sur cet appareil.');
       if (ajouts.bloque(ip) || combien(g) >= 300) throw new Refus(429, 'Trop d’inscriptions d’un coup. Réessayez plus tard.');
@@ -607,18 +692,32 @@ function creer({ dossier, essai = false, tutoriels = TUTORIELS }) {
     }
 
     // ---- discussion : lire pour tous les membres, écrire avec sa fiche (le nom affiché est toujours le vrai)
-    if (m === 'GET' && a === '/messages') { const avant = Number(/^\d{1,15}$/.exec(url.searchParams.get('avant') || '')?.[0]); return json({ ...messages(g, avant), ...(avant ? {} : { infos: infos(g), vus: vus(g) }) }); }
+    if (m === 'GET' && a === '/messages') { const avant = Number(/^\d{1,15}$/.exec(url.searchParams.get('avant') || '')?.[0]); return json({ ...messages(g, avant), ...(avant ? {} : { infos: infos(g), evenements: evenements(g), lives: lives.liste(g, q), sondages: sondages.liste(g, q), vus: vus(g) }) }); }
     if (m === 'GET' && a === '/infos') return json({ infos: infos(g) });
-    if (m === 'GET' && a === '/gens') return json({ contacts: toutes(g) });
+    if (m === 'GET' && a === '/evenements') return json({ evenements: evenements(g) });
+    const ag = m === 'GET' && /^\/agenda\/(evenement|live)-([\w-]{1,40})\.ics$/.exec(a);
+    if (ag) { const x = ag[1] === 'live' ? lives.liste(g, q).find((y) => String(y.id) === ag[2] && y.etat === 'prevu' && y.prevu) : evenements(g).find((y) => String(y.id) === ag[2]); if (!x) throw new Refus(404, 'Introuvable.'); return agenda(res, g, { ...x, uid: `${ag[1]}-${x.id}`, ...(ag[1] === 'live' ? { titre: `Live : ${x.titre}`, debut: x.prevu, fin: null, lieu: `https://${req.headers.host}/g/${g.slug}`, texte: '' } : {}) }); }
+    if (m === 'GET' && a === '/gens') return json({ contacts: toutes(g, q) });
     if (m === 'POST' && a === '/infos/vues') {                         // qui a vu une info ; son auteur n'est pas compté
       if (!q.fiche) throw new Refus(403, 'Ajoutez votre fiche d’abord.');
       const vues = (Array.isArray(corps.infos) ? corps.infos : []).filter(Number.isSafeInteger).slice(0, 50).filter((id) => db.prepare('INSERT OR IGNORE INTO vus_infos (info,fiche,quand) SELECT id,?,? FROM infos WHERE id=? AND groupe=? AND fiche IS NOT ?').run(q.fiche.id, Date.now(), id, g.id, q.fiche.id).changes);
       if (vues.length) diffuser(g, 'infovues', { fiche: q.fiche.id, infos: vues }); return json({ ok: true });
     }
+    const pr = m === 'PUT' && /^\/evenements\/(\d{1,9})\/moi$/.exec(a);        // « Je participe » : chacun pour soi
+    if (pr) {
+      if (!q.fiche) throw new Refus(403, 'Ajoutez d’abord votre fiche.'); if (typeof corps.la !== 'boolean') throw new Refus(422, 'Réponse attendue : oui ou non.');
+      const x = db.prepare('SELECT * FROM evenements WHERE id=? AND groupe=?').get(Number(pr[1]), g.id); if (!x) throw new Refus(404, 'Cet événement n’existe plus.'); if ((x.fin || x.debut + JOUR / 2) < Date.now()) throw new Refus(422, 'Cet événement est passé.'); const k = `p${q.fiche.id}`; if (vite.bloque(k)) throw new Refus(429, 'Trop de changements d’un coup. Attendez quelques secondes.'); vite.noter(k);
+      const n = corps.la ? db.prepare('INSERT OR IGNORE INTO participe (evenement,fiche,cree) VALUES (?,?,?)').run(x.id, q.fiche.id, Date.now()) : db.prepare('DELETE FROM participe WHERE evenement=? AND fiche=?').run(x.id, q.fiche.id); if (n.changes) diffuser(g, 'evenements', {}); return json({ evenements: evenements(g) });
+    }
+    if (m === 'PUT' && a === '/visibilite') {                          // chacun masque ou montre ses propres infos, personne ne le fait pour lui
+      if (!q.fiche) throw new Refus(403, 'Ajoutez votre fiche d’abord.'); if (typeof corps.masque !== 'boolean') throw new Refus(422, 'Demande refusée.');
+      const k = `p${q.fiche.id}`; if (vite.bloque(k)) throw new Refus(429, 'Trop de changements d’un coup. Attendez quelques secondes.'); vite.noter(k);
+      db.prepare('UPDATE fiches SET masque=? WHERE id=?').run(corps.masque ? 1 : 0, q.fiche.id); gensChanges(g.id); return json({ contacts: toutes(g, q) });
+    }
     if (m === 'PUT' && a === '/photo') {                               // sa photo de profil, la même dans tous ses groupes
       if (!q.fiche) throw new Refus(403, 'Ajoutez votre fiche d’abord.'); const k = `p${q.fiche.id}`; if (vite.bloque(k)) throw new Refus(429, 'Trop de changements d’un coup. Attendez quelques secondes.'); vite.noter(k);
       const x = await lirePortrait(req), marque = crypto.randomBytes(8).toString('hex'), siennes = [q.fiche, ...autresFiches(q.fiche)].filter((p1) => parId.get(p1.id, p1.groupe));
-      transaction(() => { for (const p1 of siennes) db.prepare('INSERT INTO photos (fiche,type,marque,corps) VALUES (?,?,?,?) ON CONFLICT(fiche) DO UPDATE SET type=excluded.type, marque=excluded.marque, corps=excluded.corps').run(p1.id, x.type, marque, x.corps); }); siennes.forEach((p1) => gensChanges(p1.groupe)); return json({ contacts: toutes(g) });
+      transaction(() => { for (const p1 of siennes) db.prepare('INSERT INTO photos (fiche,type,marque,corps) VALUES (?,?,?,?) ON CONFLICT(fiche) DO UPDATE SET type=excluded.type, marque=excluded.marque, corps=excluded.corps').run(p1.id, x.type, marque, x.corps); }); siennes.forEach((p1) => gensChanges(p1.groupe)); return json({ contacts: toutes(g, q) });
     }
     const po = /^\/photo\/(\d{1,15})$/.exec(a), sujet = po && parId.get(Number(po[1]), g.id);
     if (po && m === 'GET') {
@@ -627,7 +726,7 @@ function creer({ dossier, essai = false, tutoriels = TUTORIELS }) {
     }
     if (po && m === 'DELETE') {                                          // la sienne partout ; un gestionnaire peut retirer celle d'un membre de son groupe
       if (!sujet) throw new Refus(404, 'Cette fiche n’existe plus.'); const mienne = q.fiche?.id === sujet.id; if (!mienne && !q.admin) throw new Refus(403, 'Cette action est réservée.');
-      const l = mienne ? [sujet, ...autresFiches(sujet)] : [sujet]; for (const p1 of l) { db.prepare('DELETE FROM photos WHERE fiche=?').run(p1.id); gensChanges(p1.groupe); } return json({ contacts: toutes(g) });
+      const l = mienne ? [sujet, ...autresFiches(sujet)] : [sujet]; for (const p1 of l) { db.prepare('DELETE FROM photos WHERE fiche=?').run(p1.id); gensChanges(p1.groupe); } return json({ contacts: toutes(g, q) });
     }
     if (m === 'GET' && a === '/direct') return relier(req, res, g, ip);
     if (m === 'POST' && a === '/messages') {
@@ -647,12 +746,13 @@ function creer({ dossier, essai = false, tutoriels = TUTORIELS }) {
     if (m === 'GET' && a === '/pieces') {                              // onglet « Fichiers » : tout ce qui a été envoyé, le plus récent d'abord
       const u = url.searchParams, entier = (n) => Number(/^\d{1,15}$/.exec(u.get(n) || '')?.[0]) || 0, genre = u.get('genre'), de = entier('de'), mots = simplifier(String(u.get('q') || '').slice(0, 80)).split(/\s+/).filter(Boolean).slice(0, 6);
       const ou = [], v = []; if (de) { ou.push('m.fiche=?'); v.push(de); } for (const x of mots) { ou.push("simple(p.nom || ' ' || COALESCE(m.texte,'')) LIKE ? ESCAPE '!'"); v.push(`%${x.replace(/[!%_]/g, '!$&')}%`); }
-      const cond = ou.map((x) => ` AND ${x}`).join(''), un = ['image', 'voix', 'fichier'].includes(genre);
-      const l = db.prepare(`${LIRE} AND p.id IS NOT NULL AND m.id<?${cond}${un ? ' AND p.genre=?' : ''} ORDER BY m.id DESC LIMIT ?`).all(g.id, entier('avant') || Number.MAX_SAFE_INTEGER, ...v, ...(un ? [genre] : []), PAGE + 1);
-      const combien = Object.fromEntries(db.prepare(`SELECT p.genre, COUNT(*) n FROM pieces p JOIN messages m ON m.id=p.message WHERE p.groupe=?${cond} GROUP BY p.genre`).all(g.id, ...v).map((x) => [x.genre, x.n]));
+      const cond = ou.map((x) => ` AND ${x}`).join(''), un = ['image', 'voix', 'fichier', 'video'].includes(genre), SORTE = "CASE WHEN p.type LIKE 'video/%' THEN 'video' ELSE p.genre END";
+      const l = db.prepare(`${LIRE} AND p.id IS NOT NULL AND m.id<?${cond}${un ? ` AND ${SORTE}=?` : ''} ORDER BY m.id DESC LIMIT ?`).all(g.id, entier('avant') || Number.MAX_SAFE_INTEGER, ...v, ...(un ? [genre] : []), PAGE + 1);
+      const combien = Object.fromEntries(db.prepare(`SELECT ${SORTE} genre, COUNT(*) n FROM pieces p JOIN messages m ON m.id=p.message WHERE p.groupe=?${cond} GROUP BY 1`).all(g.id, ...v).map((x) => [x.genre, x.n]));
       const auteurs = db.prepare('SELECT f.id, f.nom, f.prenom, COUNT(*) n FROM pieces p JOIN messages m ON m.id=p.message JOIN fiches f ON f.id=m.fiche WHERE p.groupe=? GROUP BY f.id ORDER BY f.nom, f.prenom').all(g.id);
       return json({ pieces: l.slice(0, PAGE).map(enMessage), reste: l.length > PAGE, combien, auteurs });
     }
+    const pi = /^\/infos\/photos\/([0-9a-f]{32})(\/mini)?$/.exec(a); if (pi && m === 'GET') { const x = db.prepare('SELECT * FROM photos_infos WHERE id=? AND groupe=?').get(pi[1], g.id); if (!x) throw new Refus(404, 'Cette photo a été effacée.'); return servirPiece(req, res, { ...x, genre: 'image' }, path.join(PIECES, String(g.id), x.id), !!pi[2], url); }
     const pj = /^\/pieces\/([0-9a-f]{32})(\/mini)?$/.exec(a); if (pj && m === 'GET') return envoyerPiece(req, res, g, pj[1], !!pj[2], url);
     if (m === 'POST' && a === '/vu') {                                 // seul un message qui existe dans ce groupe peut être marqué
       const o = q.fiche && Number.isSafeInteger(corps.message) && db.prepare('SELECT MAX(id) id FROM messages WHERE groupe=? AND id<=?').get(g.id, corps.message);
@@ -683,6 +783,15 @@ function creer({ dossier, essai = false, tutoriels = TUTORIELS }) {
       const n = enMessage(db.prepare(`${LIRE} AND m.id=?`).get(g.id, o.id)); if (t !== o.texte) diffuser(g, 'modifie', n); return json(n);
     }
 
+    if (m === 'POST' && a === '/fichiers') return json(await recevoirFichier(req, g, q, url), 201);
+    const fl = /^\/fiche\/(\d{1,9})\/fichiers$/.exec(a); if (fl && m === 'GET') { const p1 = parId.get(Number(fl[1]), g.id); if (!p1 || (q.fiche?.id !== p1.id && !q.admin)) throw new Refus(403, 'Ces fichiers sont réservés aux gestionnaires.'); return json({ fichiers: fichiersDe(p1.id) }); }
+    const fi = /^\/fichiers\/([0-9a-f]{32})(\/mini)?$/.exec(a);
+    if (fi) {                                                          // propriétaire ou gestionnaire ; pour les autres, comme s'il n'existait pas
+      const y = db.prepare('SELECT * FROM pieces_fiches WHERE id=? AND groupe=?').get(fi[1], g.id); if (!y || (q.fiche?.id !== y.fiche && !q.admin)) throw new Refus(404, 'Ce fichier n’est pas disponible.');
+      if (m === 'GET') return servirPiece(req, res, { ...y, genre: 'image' }, path.join(PIECES, String(g.id), y.id), !!fi[2], url, true); if (fi[2] || !['PUT', 'DELETE'].includes(m)) throw new Refus(404, 'Introuvable.');
+      if (m === 'PUT') db.prepare('UPDATE pieces_fiches SET description=? WHERE id=?').run(decrireFichier(corps.description), y.id); else { effacerFichiers(g, [y]); gensChanges(g.id); } return json({ fichiers: fichiersDe(y.fiche) });
+    }
+
     const x = /^\/fiche\/(\d{1,9})(\/code)?$/.exec(a);
     if (x) {
       const p0 = parId.get(Number(x[1]), g.id), mienne = !!p0 && q.fiche?.id === p0.id;
@@ -706,7 +815,7 @@ function creer({ dossier, essai = false, tutoriels = TUTORIELS }) {
       }
       if (m === 'DELETE') {
         if (!q.admin) await exigerCode(p0, corps.codeActuel, ip, 'codeActuel');
-        db.prepare('DELETE FROM fiches WHERE id=?').run(p0.id); gensChanges(g.id);
+        effacerFichiers(g, lireFichiers.all(p0.id)); db.prepare('DELETE FROM fiches WHERE id=?').run(p0.id); gensChanges(g.id);
         if (!mienne) return rendre(carnet);
         // la personne garde l'accès à la liste sur cet appareil : elle reste du groupe
         const c = avecFiche(carnet, g, null); return rendre(q.admin ? c : avecRole(c, g, 'm'));
@@ -730,21 +839,40 @@ function creer({ dossier, essai = false, tutoriels = TUTORIELS }) {
       db.prepare('UPDATE fiches SET gestionnaire=? WHERE id=?').run(m === 'PUT' ? 1 : 0, p1.id); gensChanges(g.id);
       return rendre(carnet);
     }
+    if (m === 'POST' && a === '/infos/photos') return json(await recevoirPhotoInfo(req, g, q, site, url), 201);
     const z = /^\/infos(?:\/(\d{1,9}))?$/.exec(a);                      // infos importantes : ici, l'accès de gestionnaire est déjà exigé
     if (z) {
       const ancienne = z[1] && db.prepare('SELECT * FROM infos WHERE id=? AND groupe=?').get(Number(z[1]), g.id);
       if (z[1] ? !['PUT', 'DELETE'].includes(m) : m !== 'POST') throw new Refus(404, 'Introuvable.');
       if (z[1] && !ancienne) throw new Refus(404, 'Cette information n’existe plus.');
-      if (m === 'DELETE') db.prepare('DELETE FROM infos WHERE id=?').run(ancienne.id);
+      const photosDe = () => db.prepare('SELECT id, groupe, legende FROM photos_infos WHERE info=? ORDER BY rang, id').all(ancienne.id);
+      if (m === 'DELETE') { effacerPhotosInfo(photosDe()); db.prepare('DELETE FROM infos WHERE id=?').run(ancienne.id); }
       else {
-        const i = verifierInfo(corps), t = Date.now();
+        const voulues = photosVoulues(g, corps, ancienne?.id), i = verifierInfo(corps, voulues.length > 0), t = Date.now(), poser = (info) => voulues.forEach((p, k) => db.prepare('UPDATE photos_infos SET info=?, rang=?, legende=? WHERE id=?').run(info, k, p.legende, p.id));
+        if (ancienne) { const avant = photosDe(), gardees = new Set(voulues.map((p) => p.id)); effacerPhotosInfo(avant.filter((p) => !gardees.has(p.id))); poser(ancienne.id); if (voulues.some((p) => !avant.some((x) => x.id === p.id))) db.prepare('DELETE FROM vus_infos WHERE info=?').run(ancienne.id); }
         if (ancienne) { db.prepare('UPDATE infos SET titre=?, texte=?, modifie=? WHERE id=?').run(i.titre, i.texte, t, ancienne.id); if (i.titre !== ancienne.titre || i.texte !== ancienne.texte) db.prepare('DELETE FROM vus_infos WHERE info=?').run(ancienne.id); }      // texte changé : à relire par tous
         else {
           if (infos(g).length >= 50) throw new Refus(422, 'Il y a déjà 50 informations. Supprimez les plus anciennes.');
-          db.prepare('INSERT INTO infos (groupe,fiche,titre,texte,cree,modifie) VALUES (?,?,?,?,?,?)').run(g.id, q.fiche?.id ?? null, i.titre, i.texte, t, t);
+          poser(Number(db.prepare('INSERT INTO infos (groupe,fiche,titre,texte,cree,modifie) VALUES (?,?,?,?,?,?)').run(g.id, q.fiche?.id ?? null, i.titre, i.texte, t, t).lastInsertRowid));
         }
       }
       diffuser(g, 'infos', {}); return rendre(carnet, m === 'POST' ? 201 : 200);
+    }
+    const ev = /^\/evenements(?:\/(\d{1,9}))?$/.exec(a);                 // programme : écrit par les gestionnaires
+    if (ev) {
+      const ancien = ev[1] && db.prepare('SELECT * FROM evenements WHERE id=? AND groupe=?').get(Number(ev[1]), g.id);
+      if (ev[1] ? !['PUT', 'DELETE'].includes(m) : m !== 'POST') throw new Refus(404, 'Introuvable.');
+      if (ev[1] && !ancien) throw new Refus(404, 'Cet événement n’existe plus.');
+      if (m === 'DELETE') db.prepare('DELETE FROM evenements WHERE id=?').run(ancien.id);
+      else {
+        const v = verifierEvenement(corps, ancien), t = Date.now(), x = [v.titre, v.lieu, v.texte, v.debut, v.fin, v.journee];
+        if (ancien) db.prepare('UPDATE evenements SET titre=?, lieu=?, texte=?, debut=?, fin=?, journee=?, modifie=? WHERE id=?').run(...x, t, ancien.id);
+        else {
+          if (db.prepare('SELECT count(*) n FROM evenements WHERE groupe=? AND debut>?').get(g.id, t - JOUR).n >= 100) throw new Refus(422, 'Il y a déjà 100 événements à venir. Supprimez-en pour en ajouter.');
+          db.prepare('INSERT INTO evenements (groupe,fiche,titre,lieu,texte,debut,fin,journee,cree,modifie) VALUES (?,?,?,?,?,?,?,?,?,?)').run(g.id, q.fiche?.id ?? null, ...x, t, t);
+        }
+      }
+      diffuser(g, 'evenements', {}); return rendre(carnet, m === 'POST' ? 201 : 200);
     }
     if (m === 'PUT' && a === '/reglages') {
       const { g: n, erreurs } = verifierGroupe(corps), e = { ...erreurs }, pris = !e.nom && nouvelleErreurNom(n, g.id), change = !!lisserMdp(corps.motdepasse), c = change ? mdpFaible(corps.motdepasse, [n.nom]) : null;
@@ -820,7 +948,7 @@ function creer({ dossier, essai = false, tutoriels = TUTORIELS }) {
     db.prepare('DELETE FROM groupes WHERE cree<? AND id<>? AND NOT EXISTS (SELECT 1 FROM fiches WHERE groupe=groupes.id) AND NOT EXISTS (SELECT 1 FROM messages WHERE groupe=groupes.id)').run(Date.now() - 30 * JOUR, Number(reg('principal') || 0));
     return f;
   }
-  return { fermer: () => { ecrireVus(); for (const l of liaisons) l.res.end(); }, ecrireVus, debloquer: () => { for (const l of [vite, beaucoup, parHeure, reagir]) l.vider(); }, liaisons, poserSite: async (nom, mdp) => { const e = await empreinte(mdp); db.prepare('INSERT INTO admins (identifiant,mot,cree) VALUES (?,?,?) ON CONFLICT(identifiant) DO UPDATE SET mot=excluded.mot').run(nom.toLowerCase(), e, Date.now()); }, repondre, db, reg, sauvegarder, principal, nouveauCode, poserGestion: async (g, c) => db.prepare('UPDATE groupes SET gestion=? WHERE id=?').run(await empreinte(lisserMdp(c)), g.id), choisirPrincipal: (slug) => poserReg.run('principal', String(parSlug.get(slug).id)) };
+  return { lives, sondages, monter: lives.monter, fermer: () => { lives.fermer(); sondages.fermer(); ecrireVus(); arret = true; for (const l of liaisons) l.res.end(); }, ecrireVus, debloquer: () => { for (const l of [vite, beaucoup, parHeure, reagir]) l.vider(); lives.debloquer(); sondages.debloquer(); }, liaisons, poserSite: async (nom, mdp) => { const e = await empreinte(mdp); db.prepare('INSERT INTO admins (identifiant,mot,cree) VALUES (?,?,?) ON CONFLICT(identifiant) DO UPDATE SET mot=excluded.mot').run(nom.toLowerCase(), e, Date.now()); }, repondre, db, reg, sauvegarder, principal, nouveauCode, poserGestion: async (g, c) => db.prepare('UPDATE groupes SET gestion=? WHERE id=?').run(await empreinte(lisserMdp(c)), g.id), choisirPrincipal: (slug) => poserReg.run('principal', String(parSlug.get(slug).id)) };
 }
 
 module.exports = { creer, telephone, afficherTelephone, verifier, refuserCode, mdpFaible, verifierGroupe, slugDe };
@@ -840,7 +968,7 @@ if (require.main === module) {
     app.poserGestion(g, c).then(() => { console.log(`mot de passe du gestionnaire enregistré : ${g.nom}`); process.exit(0); }); return;
   }
   const port = Number(process.env.PORT || 80);
-  for (const h of ['127.0.0.1', '::1']) http.createServer({ requestTimeout: 900000, headersTimeout: 10000, keepAliveTimeout: 125000 }, app.repondre).listen(port, h);
+  for (const h of ['127.0.0.1', '::1']) http.createServer({ requestTimeout: 900000, headersTimeout: 10000, keepAliveTimeout: 125000 }, app.repondre).on('upgrade', app.monter).listen(port, h);
   const copie = () => { try { app.sauvegarder(); } catch (e) { process.stderr.write(`[sauvegarde] ${e.message}\n`); } };
   copie(); setInterval(copie, JOUR / 4);
   process.on('SIGTERM', () => { app.fermer(); process.exit(0); });

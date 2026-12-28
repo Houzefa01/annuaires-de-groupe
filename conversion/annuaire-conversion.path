@@ -1,0 +1,7 @@
+# Réveille la conversion dès qu'un document est déposé
+[Unit]
+Description=Annuaires de groupe : documents de live à convertir
+[Path]
+DirectoryNotEmpty=/var/lib/annuaire-conversion/attente
+[Install]
+WantedBy=multi-user.target

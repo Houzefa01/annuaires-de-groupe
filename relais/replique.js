@@ -48,9 +48,10 @@ const copier = (db, vers) => { const t = `${vers}.neuf`; fs.rmSync(t, { force: t
 const enTexte = (o) => JSON.stringify(o, (k, v) => (v instanceof Uint8Array ? { $b: Buffer.from(v).toString('base64') } : v && v.type === 'Buffer' && Array.isArray(v.data) ? { $b: Buffer.from(v.data).toString('base64') } : v));
 const depuisTexte = (t) => JSON.parse(t, (k, v) => (v && typeof v === 'object' && typeof v.$b === 'string' ? Buffer.from(v.$b, 'base64') : v));
 /** Fichiers joints annoncés par la base mais absents du disque, et fichiers que la base ne connaît plus. */
-function pieces(db, dossier) { if (!tables(db).includes('pieces')) return []; return db.prepare('SELECT groupe, id, taille FROM pieces').all().map((x) => ({ nom: `${x.groupe}/${x.id}`, taille: x.taille })).filter((x) => { try { return fs.statSync(path.join(dossier, 'pieces', x.nom)).size !== x.taille; } catch { return true; } }); }
+const AVEC_FICHIER = ['pieces', 'photos_infos', 'pieces_fiches'], rangees = (db) => { const t = tables(db); return AVEC_FICHIER.filter((n) => t.includes(n)).flatMap((n) => db.prepare(`SELECT groupe, id, taille FROM ${n}`).all()); };
+function pieces(db, dossier) { return rangees(db).map((x) => ({ nom: `${x.groupe}/${x.id}`, taille: x.taille })).filter((x) => { try { return fs.statSync(path.join(dossier, 'pieces', x.nom)).size !== x.taille; } catch { return true; } }); }
 function menage(db, dossier, age = 600000) {
-  if (!tables(db).includes('pieces')) return 0; const vus = new Set(db.prepare('SELECT groupe, id FROM pieces').all().map((x) => `${x.groupe}/${x.id}`)), d = path.join(dossier, 'pieces'); let n = 0;
+  if (!tables(db).includes('pieces')) return 0; const vus = new Set(rangees(db).map((x) => `${x.groupe}/${x.id}`)), d = path.join(dossier, 'pieces'); let n = 0;
   for (const g of fs.existsSync(d) ? fs.readdirSync(d) : []) { for (const f of fs.readdirSync(path.join(d, g))) { const c = path.join(d, g, f); if (!vus.has(`${g}/${f}`) && Date.now() - fs.statSync(c).mtimeMs > age) { fs.rmSync(c, { force: true }); n++; } } try { fs.rmdirSync(path.join(d, g)); } catch { /* pas vide */ } } return n;
 }
-module.exports = { ouvrir, tables, forme, schema, suites, ecart, appliquer, copier, enTexte, depuisTexte, pieces, menage };
+module.exports = { ouvrir, tables, forme, schema, suites, ecart, appliquer, copier, enTexte, depuisTexte, pieces, menage, AVEC_FICHIER };

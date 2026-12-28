@@ -60,7 +60,7 @@ async function repondre(req, res) {
   if (m === 'POST' && u === '/battement') { req.resume(); vuLe = Date.now(); pannes = 0; return rendre(resume()); }
   if (m === 'POST' && u === '/ecart') {
     const o = R.depuisTexte(zlib.gunzipSync(await lireTout(req)).toString()); vuLe = Date.now(); if (etat.role === 'actif' || etat.nonRendu) return rendre(resume(), 409); if (!base() || R.schema(base()) !== o.schema) return rendre({ schema: true }, 422);
-    const refus = R.appliquer(base(), o.e); if (refus.length) return rendre({ schema: true }, 422); if (o.e.pieces?.ote.length || o.e.groupes?.ote.length) R.menage(base(), C.dossier, 0); return rendre({ manque: o.e.pieces?.mis.length ? manque() : [] });
+    const refus = R.appliquer(base(), o.e); if (refus.length) return rendre({ schema: true }, 422); if ([...R.AVEC_FICHIER, 'groupes'].some((n) => o.e[n]?.ote.length)) R.menage(base(), C.dossier, 0); return rendre({ manque: R.AVEC_FICHIER.some((n) => o.e[n]?.mis.length) ? manque() : [] });
   }
   if (m === 'PUT' && u === '/instantane') {
     const n = `${BASE}.recu`; await pipeline(req, zlib.createGunzip(), fs.createWriteStream(n, { mode: 0o600 })); vuLe = Date.now(); if (etat.role === 'actif' || etat.nonRendu) { fs.rmSync(n, { force: true }); return rendre(resume(), 409); }

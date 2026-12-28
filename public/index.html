@@ -31,6 +31,10 @@
   <symbol id="i-cloche" viewBox="0 0 24 24"><path d="M6 10a6 6 0 0 1 12 0c0 5 2 6.5 2 6.500H4S6 15 6 10ZM10 20a2.2 2.2 0 0 0 4 0"/></symbol>
   <symbol id="i-bulle" viewBox="0 0 24 24"><path d="M4 20l1.3-4A8 8 0 1 1 8.3 18.900Z"/></symbol>
   <symbol id="i-trombone" viewBox="0 0 24 24"><path d="m20 11.5-8.2 8.200a5 5 0 0 1-7.1-7.100l8.5-8.500a3.4 3.4 0 0 1 4.8 4.800l-8.5 8.500a1.7 1.7 0 0 1-2.4-2.400l7.8-7.8"/></symbol>
+  <symbol id="i-live" viewBox="0 0 24 24"><circle cx="12" cy="12" r="2.6"/><path d="M7.200 16.800a6.800 6.800 0 0 1 0-9.600M16.800 7.200a6.800 6.800 0 0 1 0 9.600M4.200 19.800a11 11 0 0 1 0-15.600M19.800 4.200a11 11 0 0 1 0 15.600"/></symbol>
+  <symbol id="i-agenda" viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="15.500" rx="2"/><path d="M3.500 10h17M8 3v4M16 3v4M8 14h.01M12 14h.01M16 14h.01M8 17h.01M12 17h.01"/></symbol>
+  <symbol id="i-corbeille" viewBox="0 0 24 24"><path d="M4 6.500h16M9 6.500V4.500h6v2M6 6.500l1 13h10l1-13M10 10.500v5.500M14 10.500v5.500"/></symbol>
+  <symbol id="i-lieu" viewBox="0 0 24 24"><path d="M12 21c-4.500-4.800-6.800-8.300-6.800-11.200a6.800 6.800 0 0 1 13.600 0c0 2.900-2.300 6.400-6.800 11.200Z"/><circle cx="12" cy="9.800" r="2.400"/></symbol>
   <symbol id="i-micro" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11.500a6.5 6.5 0 0 0 13 0M12 18v3"/></symbol>
   <symbol id="i-photo" viewBox="0 0 24 24"><rect x="3" y="4.5" width="18" height="15" rx="2.5"/><circle cx="8.5" cy="9.8" r="1.6"/><path d="m4 17 5-4.5 3.5 3 3-2.5 5 4"/></symbol>
   <symbol id="i-fichier" viewBox="0 0 24 24"><path d="M6 3h8l5 5v11.500a1.5 1.5 0 0 1-1.5 1.500h-11.500A1.5 1.5 0 0 1 4.5 19.500V4.500A1.5 1.5 0 0 1 6 3ZM14 3v5h5M8.5 13h7M8.5 16.500h5"/></symbol>
@@ -49,6 +53,8 @@
   <symbol id="i-croix" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
   <symbol id="i-envoi" viewBox="0 0 24 24"><path d="M4.5 12 3.6 5.2a.8.8 0 0 1 1.1-.8l15.6 6.9a.8.8 0 0 1 0 1.4L4.7 19.6a.8.8 0 0 1-1.1-.8L4.5 12Zm0 0H12"/></symbol>
   <symbol id="i-lune" viewBox="0 0 24 24"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5Z"/></symbol>
+  <symbol id="i-video" viewBox="0 0 24 24"><rect x="3" y="6" width="12.500" height="12" rx="2.500"/><path d="m15.500 10.500 5.500-3v9l-5.500-3z"/></symbol>
+  <symbol id="i-sondage" viewBox="0 0 24 24"><path d="M5 20v-7M12 20V4M19 20V10"/></symbol>
   <symbol id="i-soleil" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></symbol>
 </svg>
 <main>
@@ -57,6 +63,9 @@
     <button class="bouton" id="menu" type="button" aria-expanded="false" aria-controls="outils">Menu</button>
     <div class="outils" id="outils">
       <a class="bouton" id="vers-accueil" href="/" hidden>Tous mes groupes</a>
+      <button class="bouton" id="ouvrir-programme" type="button" aria-haspopup="dialog" hidden><svg aria-hidden="true"><use href="#i-agenda"/></svg>Programme<span class="nouveaux" id="programme-etat" hidden></span></button>
+      <button class="bouton" id="ouvrir-live" type="button" aria-haspopup="dialog" hidden><svg aria-hidden="true"><use href="#i-live"/></svg>Live<span class="nouveaux" id="live-etat" hidden></span></button>
+      <button class="bouton" id="ouvrir-sondages" type="button" aria-haspopup="dialog" hidden><svg aria-hidden="true"><use href="#i-sondage"/></svg>Sondages<span class="nouveaux" id="sondages-etat" hidden></span></button>
       <button class="bouton" id="gerer" type="button" aria-haspopup="dialog" hidden>Gérer le groupe</button>
       <button class="bouton" id="theme" type="button"><svg aria-hidden="true"><use id="theme-icone" href="#i-lune"/></svg><span id="theme-texte">Mode sombre</span></button>
       <button class="bouton" id="quitter" type="button" hidden>Se déconnecter</button>
@@ -105,6 +114,8 @@
         <button class="portrait" id="mf-photo" type="button" aria-haspopup="dialog" title="Photo de profil" aria-label="Ma photo de profil"><span class="pastille" id="mf-pastille"></span><span class="appareil"><svg aria-hidden="true"><use href="#i-photo"/></svg></span></button>
         <h2 id="mf-nom"></h2>
         <p id="mf-detail"></p>
+        <button class="lien" id="mf-visible" type="button" aria-describedby="mf-visible-aide"><svg aria-hidden="true"><use id="mf-visible-icone" href="#i-oeil-non"/></svg><span></span></button><span class="cache" id="mf-visible-aide">Vos numéros et vos e-mails. Les gestionnaires les voient toujours.</span>
+        <button class="lien" id="mf-fichiers" type="button" aria-haspopup="dialog" title="Images et PDF joints à ma fiche, vus par les gestionnaires seulement"><svg aria-hidden="true"><use href="#i-dossier"/></svg><span></span></button>
         <div class="actions"><button class="bouton" id="mf-modifier" type="button" aria-haspopup="dialog"><svg aria-hidden="true"><use href="#i-crayon"/></svg><span>Modifier<span class="large"> ma fiche</span></span></button><button class="lien" id="mf-code" type="button" aria-haspopup="dialog"><span><span class="large">Changer mon code personnel</span><span class="court">Mon code</span></span></button></div>
       </section>
     </div>
@@ -142,6 +153,7 @@
 
 <section class="corps" id="corps" aria-label="Le groupe" hidden>
   <div class="alerte" id="alerte" role="status" hidden><p><b>Info importante</b> <span id="al-titre"></span></p><button class="bouton" type="button" id="al-lire">Lire</button></div>
+  <div class="alerte live" id="alerte-live" role="status" hidden><p><b id="ll-quoi"></b> <span id="ll-titre"></span></p><span class="ll-boutons"><button class="bouton" type="button" id="ll-ignorer" hidden>Ignorer</button><button class="bouton" type="button" id="ll-agir"></button></span></div>
   <div class="onglets" role="tablist" aria-label="Rubriques du groupe">
     <button type="button" role="tab" id="on-liste" aria-controls="p-liste" aria-selected="true"><svg aria-hidden="true"><use href="#i-gens"/></svg>Contacts</button>
     <button type="button" role="tab" id="on-infos" aria-controls="p-infos" aria-selected="false" tabindex="-1"><svg aria-hidden="true"><use href="#i-cloche"/></svg><span>Infos<span class="large"> importantes</span></span><span class="nouveaux" id="nouvelles" hidden></span></button>
@@ -149,7 +161,7 @@
     <button type="button" role="tab" id="on-fichiers" aria-controls="p-fichiers" aria-selected="false" tabindex="-1"><svg aria-hidden="true"><use href="#i-dossier"/></svg>Fichiers</button>
   </div>
   <div id="p-liste" role="tabpanel" aria-labelledby="on-liste">
-  <div class="corps-tete"><div class="total"><h2 id="compte" class="cache" aria-live="polite">Contacts</h2><dl class="bord" id="bord"><div><dt id="bo-membres-nom">Membres</dt><dd id="bo-membres">0</dd></div><div class="enligne"><dt>En ligne</dt><dd id="bo-ligne">0</dd></div><div id="bo-gere"><dt id="bo-gerants-nom">Gestionnaires</dt><dd id="bo-gerants">0</dd></div></dl></div><div class="actions"><button class="bouton" id="inviter" type="button" aria-haspopup="dialog" title="Inviter une personne"><svg aria-hidden="true"><use href="#i-plus"/></svg><span>Inviter</span></button><a class="bouton" id="exporter" download title="Télécharger la liste (CSV)"><svg aria-hidden="true"><use href="#i-telecharger"/></svg><span><span class="large">Télécharger la liste (</span>CSV<span class="large">)</span></span></a></div></div>
+  <div class="corps-tete"><div class="total"><h2 id="compte" class="cache" aria-live="polite">Contacts</h2><dl class="bord" id="bord"><div><dt id="bo-membres-nom">Membres</dt><dd id="bo-membres">0</dd></div><div class="enligne"><dt>En ligne</dt><dd id="bo-ligne">0</dd></div><div id="bo-gere"><dt id="bo-gerants-nom">Gestionnaires</dt><dd id="bo-gerants">0</dd></div></dl></div><div class="actions"><button class="bouton" id="inviter" type="button" aria-haspopup="dialog" title="Inviter une personne"><svg aria-hidden="true"><use href="#i-plus"/></svg><span>Inviter</span></button><a class="bouton" id="exporter" download title="Télécharger la liste (CSV), réservé aux gestionnaires"><svg aria-hidden="true"><use href="#i-telecharger"/></svg><span><span class="large">Télécharger la liste (</span>CSV<span class="large">)</span></span></a></div></div>
   <table class="liste" role="table" aria-labelledby="compte">
     <thead role="rowgroup"><tr role="row"><th role="columnheader" scope="col">Nom</th><th role="columnheader" scope="col">Téléphone</th><th role="columnheader" scope="col">E-mail</th></tr></thead>
     <tbody role="rowgroup" id="liste"></tbody>
@@ -187,12 +199,12 @@
       <form class="ecrire" id="ecrire" novalidate>
         <div class="reprise" id="reprise" hidden><svg aria-hidden="true"><use href="#i-crayon"/></svg><p><b>Modifier le message</b> <span id="re-extrait"></span></p><button class="oter" type="button" id="re-annuler" aria-label="Annuler la modification" title="Annuler"><svg aria-hidden="true"><use href="#i-croix"/></svg></button></div>
         <ul class="jointes" id="jointes" aria-label="À envoyer" hidden></ul>
-        <button class="outil" type="button" id="joindre" title="Joindre une photo ou un fichier" aria-label="Joindre une photo ou un fichier" aria-expanded="false" aria-controls="menu-joindre"><svg aria-hidden="true"><use href="#i-trombone"/></svg></button>
+        <button class="outil" type="button" id="joindre" title="Joindre une photo, une vidéo ou un fichier" aria-label="Joindre une photo, une vidéo ou un fichier" aria-expanded="false" aria-controls="menu-joindre"><svg aria-hidden="true"><use href="#i-trombone"/></svg></button>
         <textarea id="ec-texte" rows="1" maxlength="1000" placeholder="Votre message" aria-label="Votre message au groupe" aria-describedby="ec-erreur ec-aide" enterkeyhint="enter"></textarea>
         <button class="outil" type="button" id="parler" title="Enregistrer un message vocal" aria-label="Enregistrer un message vocal"><svg aria-hidden="true"><use href="#i-micro"/></svg></button>
         <button class="principal" type="submit" id="ec-envoyer"><svg aria-hidden="true"><use href="#i-envoi"/></svg><span>Envoyer</span></button>
-        <div class="menu-joindre" id="menu-joindre" hidden><button type="button" id="jo-photo"><svg aria-hidden="true"><use href="#i-photo"/></svg>Photo</button><button type="button" id="jo-fichier"><svg aria-hidden="true"><use href="#i-fichier"/></svg>Fichier</button></div>
-        <input type="file" id="ch-photo" accept="image/*" multiple hidden><input type="file" id="ch-fichier" multiple hidden>
+        <div class="menu-joindre" id="menu-joindre" hidden><button type="button" id="jo-photo"><svg aria-hidden="true"><use href="#i-photo"/></svg>Photo</button><button type="button" id="jo-video"><svg aria-hidden="true"><use href="#i-video"/></svg>Vidéo</button><button type="button" id="jo-fichier"><svg aria-hidden="true"><use href="#i-fichier"/></svg>Fichier</button></div>
+        <input type="file" id="ch-photo" accept="image/*" multiple hidden><input type="file" id="ch-video" accept="video/*" multiple hidden><input type="file" id="ch-fichier" multiple hidden>
         <p class="aide" id="ec-aide">Entrée pour envoyer, Maj + Entrée pour aller à la ligne.</p>
         <p class="erreur" id="ec-erreur" role="alert"></p>
       </form>
@@ -271,6 +283,7 @@
     <div class="champs une">
       <div class="champ"><label for="if-nom">Titre</label><div class="valeur"><div class="saisie"><input type="text" id="if-nom" data-cle="titre" maxlength="100" autocomplete="off" autocapitalize="sentences" aria-describedby="if-nom-e if-nom-a"></div><p class="erreur" id="if-nom-e"></p></div><p class="aide" id="if-nom-a">Exemple&nbsp;: Examen de réseaux déplacé au 12 janvier</p></div>
       <div class="champ"><label for="if-texte">Information</label><div class="valeur"><div class="saisie"><textarea id="if-texte" data-cle="texte" rows="6" maxlength="2000" autocapitalize="sentences" aria-describedby="if-texte-e"></textarea></div><p class="erreur" id="if-texte-e"></p></div></div>
+      <div id="if-depot"></div>
     </div>
     <p class="erreur" data-general role="alert"></p>
     <div class="actions bas"><button class="principal" type="submit" id="if-valider">Publier</button></div>
@@ -315,9 +328,16 @@
   <div class="actions bas"><button class="principal" type="button" id="qu-oui"></button><button class="bouton" type="button" data-fermer>Annuler</button></div>
 </dialog>
 
+<dialog class="fenetre feuille" id="dossier" aria-labelledby="do-nom">
+  <div class="fenetre-tete"><h2 id="do-nom"></h2><button type="button" class="bouton" data-fermer>Fermer</button></div>
+  <p class="consigne" id="do-aide"></p>
+  <div id="do-corps"></div>
+</dialog>
+
 <dialog class="visionneuse" id="visionneuse" aria-label="Photo">
   <div class="vi-tete"><p id="vi-qui"></p><a class="bouton" id="vi-telecharger" download><svg aria-hidden="true"><use href="#i-telecharger"/></svg>Télécharger</a><button type="button" class="bouton" data-fermer>Fermer</button></div>
-  <img id="vi-image" alt="">
+  <div class="vi-scene"><button type="button" class="vi-fleche" id="vi-avant" title="Photo précédente" aria-label="Photo précédente" hidden><svg aria-hidden="true"><use href="#i-fleche"/></svg></button><img id="vi-image" alt=""><button type="button" class="vi-fleche" id="vi-apres" title="Photo suivante" aria-label="Photo suivante" hidden><svg aria-hidden="true"><use href="#i-fleche"/></svg></button></div>
+  <p class="vi-bas" id="vi-bas" aria-live="polite" hidden></p>
 </dialog>
 <dialog class="fenetre petite" id="propos" aria-labelledby="pr-titre">
   <div class="fenetre-tete"><h2 id="pr-titre">À propos</h2><button type="button" class="bouton" data-fermer>Fermer</button></div>

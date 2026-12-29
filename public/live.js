@@ -86,7 +86,9 @@ class Emetteur {
     if ('MediaStreamTrackProcessor' in window && matchMedia('(pointer:fine)').matches) {                          // images prises à la source : le partage continue quand on passe sur une autre fenêtre
       const l = this.lecteur = new MediaStreamTrackProcessor({ track: p }).readable.getReader(); (async () => { for (;;) { const { value, done } = await l.read(); if (done) return; if (this.lecteur !== l) { value.close(); return; } this.vive?.close(); this.vive = value; this.filmer(); } })().catch(() => {}); return;
     }
-    const suite = () => { if (this.pisteVideo !== p) return; this.filmer(); if (v.requestVideoFrameCallback) v.requestVideoFrameCallback(suite); else requestAnimationFrame(suite); }; suite(); this.tic = setInterval(() => { if (document.hidden) this.filmer(); }, 500);
+    let vue = performance.now(), figee = 0, vues = 0; const suite = () => { if (this.pisteVideo !== p) return; vue = performance.now(); figee = 0; vues++; this.filmer(); if (v.requestVideoFrameCallback) v.requestVideoFrameCallback(suite); else requestAnimationFrame(suite); }; suite();
+    // Safari peut figer l'aperçu branché avant d'être affiché : relire sa place le réveille, sinon on le rebranche (le direct partirait sans image)
+    this.tic = setInterval(() => { if (document.hidden) this.filmer(); else if (performance.now() - vue > (vues < 3 ? 400 : 1000)) { v.getBoundingClientRect(); if (!this.ecran && ++figee % 4 === 2 && p.readyState === 'live') v.srcObject = f; if (v.paused || figee) v.play().catch(() => {}); if (!this.ecran) this.filmer(); } }, 500);          // un écran immobile, lui, n'envoie rien
   }
   demanderCle(c) { this.cle[c] = true; if (this.ecran) { this.dernier[c] = 0; this.filmer(); } }                     // un écran immobile n'envoie rien : on refait l'image en cours
   async choisir() { for (const [n, c] of CODECS) { if (!this.codecs.includes(n) || (this.lourd > 1 && n === 'vp09')) continue; try { if ((await VideoEncoder.isConfigSupported(this.reglage(c, LEGERE, 320, 240))).supported) { this.codec = c; return; } } catch (e) { /* suivant */ } } this.codec = 'vp8'; }

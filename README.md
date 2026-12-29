@@ -71,6 +71,7 @@ Exemple de réglages : `relais/config.exemple.json`.
 ESSAI=1 PORT=8080 node serveur.js          # http://127.0.0.1:8080, données dans ./donnees
 echo -n 'mot-de-passe' | node serveur.js admin-site admin    # compte de la page /admin
 node --test test/                          # essais automatiques
+python3 test/attaque.py                    # attaques courantes sur une copie locale jetable, toutes refusées
 ```
 
 `ESSAI=1` autorise les cookies sans HTTPS : à ne jamais utiliser en ligne. Pour un vrai serveur Debian, voir `installer.sh` et

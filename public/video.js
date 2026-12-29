@@ -10,25 +10,48 @@ function boites(v, a = 0, b = v.byteLength) {
 }
 const dans = (v, x, ...noms) => noms.reduce((y, n) => y && boites(v, y.a, y.b).find((z) => z.t === n), x), octets = (v, a, b) => new Uint8Array(v.buffer.slice(v.byteOffset + a, v.byteOffset + b)), hexa = (n) => n.toString(16).padStart(2, '0').toUpperCase();
 async function ouvrir(f) {
-  let ou = 0, moov = null; for (let k = 0; ou + 8 <= f.size && k < 2000; k++) { const e = await vue(f, ou, 16); let n = e.getUint32(0); const t = nomDe(e, 4); if (!k && !['ftyp', 'moov', 'mdat', 'wide', 'free', 'skip'].includes(t)) return null; if (n === 1) n = Number(e.getBigUint64(8)); else if (n === 0) n = f.size - ou; if (n < 8 || t === 'moof') return null; if (t === 'moov') { if (n > 40 * MO) return null; moov = await vue(f, ou, n); break; } ou += n; }
-  if (!moov) return null; const v = moov, racine = boites(v)[0], mvhd = dans(v, racine, 'mvhd'), echelle = v.getUint32(mvhd.a + (v.getUint8(mvhd.a) ? 20 : 12)), pistes = boites(v, racine.a, racine.b).filter((x) => x.t === 'trak').map((x) => piste(v, x, echelle)).filter((x) => x?.n);
+  let ou = 0, moov = null; const lots = [];
+  for (let k = 0; ou + 8 <= f.size && k < 12000; k++) {
+    const e = await vue(f, ou, 16); let n = e.getUint32(0); const t = nomDe(e, 4); if (!k && !['ftyp', 'styp', 'moov', 'mdat', 'wide', 'free', 'skip'].includes(t)) return null; if (n === 1) n = Number(e.getBigUint64(8)); else if (n === 0) n = f.size - ou; if (n < 8) return null;
+    if (t === 'moov') { if (n > 40 * MO) return null; moov = await vue(f, ou, n); if (!dans(moov, boites(moov)[0], 'mvex')) break; } else if (t === 'moof') { if (!moov || n > 4 * MO || ou + n > f.size) break; lots.push({ v: await vue(f, ou, n), ou }); } ou += n;
+  }
+  if (!moov) return null; const v = moov, racine = boites(v)[0], mvhd = dans(v, racine, 'mvhd'), echelle = v.getUint32(mvhd.a + (v.getUint8(mvhd.a) ? 20 : 12)), suite = lots.length ? morceaux(v, racine, lots, f.size) : null, pistes = boites(v, racine.a, racine.b).filter((x) => x.t === 'trak').map((x) => piste(v, x, echelle, suite)).filter((x) => x?.n);
+  if (suite) { const t0 = Math.min(...pistes.map((x) => x.t0)); if (t0 > 0) for (const x of pistes) x.caler(t0); }
   const video = pistes.find((x) => x.genre === 'vide'); return video ? { video, son: pistes.find((x) => x.genre === 'soun') || null } : null;
 }
-function piste(v, trak, echelleFilm) {
+/** MP4 « en morceaux » (enregistreurs de Safari et d'écran, vidéos venues d'un site) : la table est dispersée, un bout devant chaque passage. Rend, par piste, ses images dans l'ordre. */
+function morceaux(v, racine, lots, fin) {
+  const defaut = {}, suite = {}, mvex = dans(v, racine, 'mvex'); for (const x of boites(v, mvex.a, mvex.b)) if (x.t === 'trex') defaut[v.getUint32(x.a + 4)] = { d: v.getUint32(x.a + 12), n: v.getUint32(x.a + 16), f: v.getUint32(x.a + 20) };
+  for (const { v: m, ou } of lots) {
+    const moof = boites(m)[0]; let apres = ou; for (const traf of boites(m, moof.a, moof.b).filter((x) => x.t === 'traf')) {
+      const l = boites(m, traf.a, traf.b), h = l.find((x) => x.t === 'tfhd'); if (!h) continue; const F = m.getUint32(h.a) & 0xffffff, id = m.getUint32(h.a + 4), r = { ...(defaut[id] || { d: 0, n: 0, f: 0 }) }, s = suite[id] ||= []; let p = h.a + 8, base = F & 0x20000 ? ou : apres;
+      if (F & 1) { base = Number(m.getBigUint64(p)); p += 8; } if (F & 2) p += 4; if (F & 8) { r.d = m.getUint32(p); p += 4; } if (F & 16) { r.n = m.getUint32(p); p += 4; } if (F & 32) r.f = m.getUint32(p);
+      const q = l.find((x) => x.t === 'tfdt'); let t = q ? (m.getUint8(q.a) ? Number(m.getBigUint64(q.a + 4)) : m.getUint32(q.a + 4)) : s.length ? s.at(-1).t + s.at(-1).d : 0, ici = base;
+      for (const x of l.filter((y) => y.t === 'trun')) {
+        const T = m.getUint32(x.a) & 0xffffff, n = m.getUint32(x.a + 4); let c = x.a + 8, premier = null; if (T & 1) { ici = base + m.getInt32(c); c += 4; } if (T & 4) { premier = m.getUint32(c); c += 4; }
+        for (let k = 0; k < n; k++) { const o = { ou: ici, d: r.d, n: r.n, t, e: 0, f: !k && premier !== null ? premier : r.f }; if (T & 256) { o.d = m.getUint32(c); c += 4; } if (T & 512) { o.n = m.getUint32(c); c += 4; } if (T & 1024) { o.f = m.getUint32(c); c += 4; } if (T & 2048) { o.e = m.getInt32(c); c += 4; } ici += o.n; t += o.d; if (ici <= fin) s.push(o); }
+      }
+      apres = ici;
+    }
+  }
+  return suite;
+}
+function piste(v, trak, echelleFilm, suite = null) {
   const mdia = dans(v, trak, 'mdia'), genre = nomDe(v, dans(v, mdia, 'hdlr').a + 8); if (!['vide', 'soun'].includes(genre)) return null;
   const md = dans(v, mdia, 'mdhd'), echelle = v.getUint32(md.a + (v.getUint8(md.a) ? 20 : 12)), table = dans(v, mdia, 'minf', 'stbl'), b = Object.fromEntries(boites(v, table.a, table.b).map((x) => [x.t, x.a])), entree = boites(v, b.stsd + 8, table.b)[0]; if (!entree || !b.stsz) return null;
-  const n = v.getUint32(b.stsz + 8), fixe = v.getUint32(b.stsz + 4), taille = new Uint32Array(n), ou = new Float64Array(n), temps = new Float64Array(n), decale = new Float64Array(n), cle = new Uint8Array(n); if (!n) return null;
+  const tk = dans(v, trak, 'tkhd'), plus = suite?.[v.getUint32(tk.a + (v.getUint8(tk.a) ? 20 : 12))] || [], n = v.getUint32(b.stsz + 8), N = n + plus.length, fixe = v.getUint32(b.stsz + 4), taille = new Uint32Array(N), ou = new Float64Array(N), temps = new Float64Array(N), decale = new Float64Array(N), cle = new Uint8Array(N); if (!N) return null;
   for (let i = 0; i < n; i++) taille[i] = fixe || v.getUint32(b.stsz + 12 + i * 4);
-  let i = 0, t = 0; for (let k = 0, m = v.getUint32(b.stts + 4); k < m; k++) for (let c = v.getUint32(b.stts + 8 + k * 8), d = v.getUint32(b.stts + 12 + k * 8); c-- && i < n; i++) { temps[i] = t; t += d; } const duree = t;
+  let i = 0, t = 0; for (let k = 0, m = v.getUint32(b.stts + 4); k < m; k++) for (let c = v.getUint32(b.stts + 8 + k * 8), d = v.getUint32(b.stts + 12 + k * 8); c-- && i < n; i++) { temps[i] = t; t += d; } let duree = t, cale = 0;
   if (b.ctts) { i = 0; for (let k = 0, m = v.getUint32(b.ctts + 4); k < m; k++) for (let c = v.getUint32(b.ctts + 8 + k * 8), d = v.getInt32(b.ctts + 12 + k * 8); c-- && i < n; i++) decale[i] = d; }
-  if (b.stss) for (let k = 0, m = v.getUint32(b.stss + 4); k < m; k++) cle[v.getUint32(b.stss + 8 + k * 4) - 1] = 1; else cle.fill(1);
+  if (b.stss) for (let k = 0, m = v.getUint32(b.stss + 4); k < m; k++) cle[v.getUint32(b.stss + 8 + k * 4) - 1] = 1; else cle.fill(1, 0, n);
   const large = b.co64 ? 8 : 4, co = b.co64 || b.stco, blocs = v.getUint32(co + 4), rangs = v.getUint32(b.stsc + 4); i = 0;
   for (let k = 0, r = 0; k < blocs && i < n; k++) { while (r + 1 < rangs && v.getUint32(b.stsc + 8 + (r + 1) * 12) <= k + 1) r++; let p = large === 8 ? Number(v.getBigUint64(co + 8 + k * 8)) : v.getUint32(co + 8 + k * 4); for (let c = v.getUint32(b.stsc + 12 + r * 12); c-- && i < n; i++) { ou[i] = p; p += taille[i]; } }
+  plus.forEach((x, k) => { const m = n + k; taille[m] = x.n; ou[m] = x.ou; temps[m] = x.t; decale[m] = x.e; cle[m] = x.f & 0x10000 ? 0 : 1; duree = x.t + x.d; });
   // décalage de départ voulu par l'appareil (image et son bien ensemble)
   let depart = 0; const elst = dans(v, trak, 'edts', 'elst'); if (elst) { const v1 = v.getUint8(elst.a), pas = v1 ? 20 : 12; for (let k = 0, m = v.getUint32(elst.a + 4), p = elst.a + 8; k < m; k++, p += pas) { const d = v1 ? Number(v.getBigUint64(p)) : v.getUint32(p), q = v1 ? Number(v.getBigInt64(p + 8)) : v.getInt32(p + 4); if (q < 0) depart += d / echelleFilm; else { depart -= q / echelle; break; } } }
-  const o = { genre, n, taille, ou, cle, code: entree.t, depart, duree: duree / echelle, quand: (k) => (temps[k] + decale[k]) / echelle + depart, dts: (k) => temps[k] / echelle + depart, poids: taille.reduce((x, y) => x + y, 0) };
+  const o = { genre, n: N, taille, ou, cle, code: entree.t, depart, duree: duree / echelle, t0: temps[0] / echelle, caler: (z) => { cale = z; o.duree -= z; }, quand: (k) => (temps[k] + decale[k]) / echelle + depart - cale, dts: (k) => temps[k] / echelle + depart - cale, poids: taille.reduce((x, y) => x + y, 0) };
   if (genre === 'vide') {
-    const tk = dans(v, trak, 'tkhd'), m = tk.a + (v.getUint8(tk.a) ? 52 : 40), A = v.getInt32(m), B = v.getInt32(m + 4); o.tour = B > 0 ? 90 : B < 0 ? 270 : A < 0 ? 180 : 0; o.l = v.getUint16(entree.a + 24); o.h = v.getUint16(entree.a + 26);
+    const m = tk.a + (v.getUint8(tk.a) ? 52 : 40), A = v.getInt32(m), B = v.getInt32(m + 4); o.tour = B > 0 ? 90 : B < 0 ? 270 : A < 0 ? 180 : 0; o.l = v.getUint16(entree.a + 24); o.h = v.getUint16(entree.a + 26);
     const c = boites(v, entree.a + 78, entree.b).find((x) => ['avcC', 'hvcC'].includes(x.t)); if (!c) return o; const d = o.description = octets(v, c.a, c.b);
     if (c.t === 'avcC') o.codec = `avc1.${hexa(d[1])}${hexa(d[2])}${hexa(d[3])}`;
     else { let c32 = 0; const drapeaux = new DataView(d.buffer).getUint32(2); for (let k = 0; k < 32; k++) if (drapeaux & (1 << k)) c32 |= 1 << (31 - k); const r = [...d.slice(6, 12)]; while (r.length && !r.at(-1)) r.pop(); o.codec = ['hvc1', `${['', 'A', 'B', 'C'][d[1] >> 6]}${d[1] & 31}`, (c32 >>> 0).toString(16).toUpperCase(), `${d[1] & 32 ? 'H' : 'L'}${d[12]}`, ...r.map((x) => x.toString(16).toUpperCase())].join('.'); }

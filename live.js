@@ -173,7 +173,7 @@ module.exports = function lives({ db, dossier, essai, Refus, limiteur, nettoyerT
     if (!force && reste > 0) { s.reprises[i][c] ||= setTimeout(() => { s.reprises[i][c] = null; if (salles.get(s.id) === s) sansImage(s, i, c); }, reste).unref(); return; }      // arrivé juste après la précédente : la demande attend son tour, elle ne se perd pas
     s.cles[i][c] = Date.now(); p.c.l.dire({ t: 'cle', c });
   }
-  const attendImage = (s, i, x) => { const p = s.places[i], v = p && p.c !== x ? COUCHE(p, niveau(x)) : -1; return v >= 0 && x.couche[i] !== v ? v : -1; }, sansImage = (s, i, c) => { for (const x of s.gens) if (attendImage(s, i, x) === c) return cle(s, i, c); };
+  const attendImage = (s, i, x) => { const p = s.places[i], v = p && p.c !== x && !x.bloque ? COUCHE(p, niveau(x)) : -1; return v >= 0 && x.couche[i] !== v ? v : -1; }, sansImage = (s, i, c) => { for (const x of s.gens) if (attendImage(s, i, x) === c) return cle(s, i, c); };
   /** Dit à celui qui filme quelles qualités fabriquer : une qualité que personne ne regarde n'est ni calculée ni envoyée. */
   function besoins(s) {
     s.places.forEach((p, i) => {
@@ -189,19 +189,22 @@ module.exports = function lives({ db, dossier, essai, Refus, limiteur, nettoyerT
     for (const x of l) { x.p = 0; if (reste >= x.n * COUT[1]) { x.p = 1; reste -= x.n * COUT[1]; } } for (const x of l) if (x.p && reste >= x.n * (COUT[2] - COUT[1])) { x.p = 2; reste -= x.n * (COUT[2] - COUT[1]); }
     for (const x of l) x.c.plafond = x.p;
   }
-  function ajuster(s) { repartir(); besoins(s); s.places.forEach((p, i) => { for (const c of s.gens) if (p && c !== p.c) { const v = COUCHE(p, niveau(c)); if (v < 0) c.couche[i] = -1; else if (c.couche[i] !== v) cle(s, i, v); } }); }
+  function ajuster(s) { repartir(); besoins(s); s.places.forEach((p, i) => { for (const c of s.gens) if (p && c !== p.c) { const v = COUCHE(p, niveau(c)); if (v < 0) c.couche[i] = -1; else if (c.couche[i] !== v && !c.bloque) cle(s, i, v); } }); }
   /** Le spectateur dit chaque seconde ce qu'il a reçu. S'il prend du retard : image plus légère, puis son seul ; retour en arrière quand c'est stable. */
   function suivre(s, c, recu, coupes) {
-    const n = Date.now(), retard = Math.max(0, c.dernier - recu); c.fond = Math.min(c.fond + 5, retard); const mal = retard > c.fond + 1500 || coupes > 1;
-    if (mal && n - c.change > 2500) { if (n - c.monte < 30000) c.patience = Math.min(c.patience * 2, 120000); if (c.tient > 0) { c.tient = Math.max(0, Math.min(c.tient, niveau(c)) - 1); c.couche = [-1, -1]; ajuster(s); } c.change = n; }
-    else if (!mal && c.tient < 2 && n - c.change > c.patience) { c.tient++; c.change = c.monte = n; ajuster(s); }
+    const n = Date.now(), retard = Math.max(0, c.dernier - Math.max(recu, c.vol)); c.fond = Math.min(c.fond + 5, retard); c.vu = Math.max(c.vu, recu); if (c.bloque && (retard < c.fond + 900 || (retard < c.fond + 2000 && n - c.bloque > 1500))) c.bloque = 0; const mal = retard > c.fond + 1500 || coupes > 1;
+    if (mal && n - c.change > 2500) { if (n - c.monte < 30000) c.patience = Math.min(c.patience * 2, 48000); if (c.tient > 0) { c.tient = Math.max(0, Math.min(c.tient, niveau(c)) - 1); c.couche = [-1, -1]; ajuster(s); } c.change = n; }
+    else if (!mal && n - c.change > 60000) c.patience = 6000; if (!mal && c.tient < 2 && n - c.change > c.patience) { c.tient++; c.change = c.monte = n; ajuster(s); }
     for (const i of [0, 1]) { const v = attendImage(s, i, c); if (v >= 0) cle(s, i, v); }                    // image de départ perdue en route : redemandée chaque seconde
   }
+  /** Tout passe par des relais qui gardent en réserve ce qu'un spectateur lent n'a pas encore reçu : sans retenue, il finirait vingt secondes en retard.
+      Le serveur n'envoie donc jamais trop loin devant ce que le spectateur dit avoir reçu ; l'image attend d'abord, le son ensuite. */
   function relayer(s, i, genre, couche, estCle, t, corps, de) {
     const p = paquet(genre, i | (couche << 1) | (estCle ? 128 : 0), t, corps), f = trame(2, p);
     for (const c of s.gens) {
-      if (c === de) continue; const plein = c.l.prise.writableLength;
-      if (genre === SON) { if (plein > 400000) continue; } else {
+      if (c === de) continue; const plein = c.l.prise.writableLength; if (c.dernier <= c.vu) c.vol = t; const avance = t - Math.max(c.vu, c.vol) - c.fond;     // vol : premier paquet pas encore confirmé
+      if (genre === SON) { if (plein > 400000 || avance > 5000) continue; } else {
+        if (c.bloque || avance > 2600) { c.bloque ||= Date.now(); c.couche[i] = -1; continue; }
         const v = COUCHE(s.places[i], niveau(c)); if (v < 0) { c.couche[i] = -1; continue; }
         if (couche !== c.couche[i]) { if (!estCle || couche !== v) continue; c.couche[i] = couche; } else if (plein > 250000) { c.couche[i] = -1; continue; }
       }
@@ -309,7 +312,7 @@ module.exports = function lives({ db, dossier, essai, Refus, limiteur, nettoyerT
       const r = /^\/api\/g\/([a-z0-9-]{1,60})\/lives\/(\d{1,12})\/direct$/.exec(req.url.split('?')[0]), k = req.headers['sec-websocket-key']; if (!r || String(req.headers.upgrade).toLowerCase() !== 'websocket' || req.headers['sec-websocket-version'] !== '13' || !/^[A-Za-z0-9+/]{22}==$/.test(k || '')) return non(400);
       if (req.headers['x-forwarded-proto'] === 'http') return non(403); memeOrigine(req); const ip = adresse(req); if (entrees.bloque(ip)) return non(429); entrees.noter(ip);
       const v = voir(req, r[1]); if (!v?.q.acces) return non(401); const x = un.get(Number(r[2]), v.g.id); if (x?.etat !== 'direct') return non(404); if ([...salles.values()].reduce((n, s) => n + s.gens.size, 0) >= AU_PLUS) return non(503);
-      const s = salleDe(x), f = v.q.fiche, c = { req, slug: r[1], fiche: f?.id || null, qui: f ? `${f.prenom} ${f.nom}` : '', choix: 2, tient: 2, plafond: 1, couche: [-1, -1], dernier: 0, fond: 400, change: Date.now(), monte: 0, patience: 12000, decale: null, recu: 0, sait: null, seconde: 0, textes: 0 };
+      const s = salleDe(x), f = v.q.fiche, c = { req, slug: r[1], fiche: f?.id || null, qui: f ? `${f.prenom} ${f.nom}` : '', choix: 2, tient: 2, plafond: 1, couche: [-1, -1], dernier: 0, vu: 0, vol: 0, bloque: 0, fond: 400, change: Date.now(), monte: 0, patience: 6000, decale: null, recu: 0, sait: null, seconde: 0, textes: 0 };
       prise.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${crypto.createHash('sha1').update(k + GUIDE).digest('base64')}\r\n\r\n`);
       c.l = new Liaison(prise, { texte: (t) => { const n = Date.now(); if (n - c.seconde > 1000) { c.seconde = n; c.textes = 0; } if (++c.textes <= 80 && t.length <= 4096) texte(s, c, t); }, binaire: (b) => binaire(s, c, b), fin: () => partir(s, c) }); s.gens.add(c); if (c.fiche && c.fiche !== s.hote) noterVue.run(s.id, c.fiche, Date.now());
       const accueillir = () => { if (c.l.fini) return; c.l.dire({ t: 'salle', live: enLive(x), hote: c.fiche === s.hote, maintenant: instant(s), gens: combien(s), vues: foule(s).vues, mains: s.mains, parole: s.parole, places: s.places.map(decrire), messages: s.messages, joindre: !!s.film, sondage: montrerSondage(s, c).x, tableau: { o: s.tableau.o, f: s.tableau.f, traits: [...s.tableau.traits.values()] }, filme: s.film?.fd != null }); ajuster(s); annoncerGens(); }; if (s.pret) s.pret.then(accueillir); else accueillir(); if (tete?.length) c.l.lire(tete);
@@ -317,8 +320,9 @@ module.exports = function lives({ db, dossier, essai, Refus, limiteur, nettoyerT
   }
 
   // ---- entretien -----------------------------------------------------------------------------------
-  setInterval(() => { for (const s of salles.values()) for (const p of s.places) if (p) p.c.l.dire({ t: 'recu', x: p.c.recu }); }, 1000).unref();          // celui qui filme sait ainsi si son envoi suit
-  setInterval(() => { for (const s of [...salles.values()]) for (const c of [...s.gens]) { if (!c.l.vivant || !voir(c.req, c.slug)?.q.acces) { c.l.fermer(1008); continue; } c.l.vivant = false; c.l.brut(trame(9, Buffer.alloc(0))); } }, 25000).unref();
+  const tics = [];
+  tics.push(setInterval(() => { for (const s of salles.values()) for (const p of s.places) if (p) p.c.l.dire({ t: 'recu', x: p.c.recu }); }, 1000).unref());          // celui qui filme sait ainsi si son envoi suit
+  tics.push(setInterval(() => { for (const s of [...salles.values()]) for (const c of [...s.gens]) { if (!c.l.vivant || !voir(c.req, c.slug)?.q.acces) { c.l.fermer(1008); continue; } c.l.vivant = false; c.l.brut(trame(9, Buffer.alloc(0))); } }, 25000).unref());
   const manque = new Map();
   function surveiller() {                                                    // plus personne pour animer, ou durée maximale atteinte
     const n = Date.now(), l = db.prepare(`${LIRE} l.etat='direct'`).all(); for (const id of manque.keys()) if (!l.some((x) => x.id === id)) manque.delete(id);
@@ -328,13 +332,13 @@ module.exports = function lives({ db, dossier, essai, Refus, limiteur, nettoyerT
       if (n - x.debut > DUREE) terminer(x, 'duree'); else if (s && !s.prevenu && n - x.debut > DUREE - 300000) { s.prevenu = true; tous(s, { t: 'bientot' }); }
     }
   }
-  setInterval(surveiller, essai ? 200 : 5000).unref();
+  tics.push(setInterval(() => { try { surveiller(); } catch (e) { process.stderr.write(`[live] surveillance : ${e.message}\n`); } }, essai ? 200 : 5000).unref());
   /** Films de plus de 24 heures, lives jamais commencés, demandes refusées : effacés, fichiers compris. */
   function menage(n = Date.now()) {
     const l = db.prepare("SELECT id, groupe FROM lives WHERE (etat IN ('fini','refuse') AND fin<?) OR (etat IN ('demande','prevu') AND COALESCE(prevu,cree)<?)").all(n - GARDE, n - GARDE); for (const x of l) { db.prepare('DELETE FROM lives WHERE id=?').run(x.id); oterFilm(x.id); } for (const g of new Set(l.map((x) => x.groupe))) changer(g);
     const la = new Set(db.prepare('SELECT id FROM lives').all().map((x) => String(x.id))); for (const f of fs.readdirSync(DOSSIER)) if (!la.has(f.split('.')[0])) fs.rmSync(path.join(DOSSIER, f), { force: true, recursive: true }); return l.length;
   }
-  menage(); setInterval(() => { try { menage(); } catch (e) { process.stderr.write(`[live] ménage : ${e.message}\n`); } }, 300000).unref();
+  menage(); tics.push(setInterval(() => { try { menage(); } catch (e) { process.stderr.write(`[live] ménage : ${e.message}\n`); } }, 300000).unref());
 
-  return { liste, route, monter, menage, salles, dresser, debloquer: () => { for (const l of [demandes, mots, entrees]) l.vider(); }, fermer: () => { docs.fermer(); for (const s of salles.values()) { s.film?.fermer(); for (const c of s.gens) c.l.fermer(1012); } salles.clear(); } };
+  return { liste, route, monter, menage, salles, dresser, debloquer: () => { for (const l of [demandes, mots, entrees]) l.vider(); }, fermer: () => { tics.forEach(clearInterval); docs.fermer(); for (const s of salles.values()) { s.film?.fermer(); for (const c of s.gens) c.l.fermer(1012); } salles.clear(); } };
 };

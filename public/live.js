@@ -5,6 +5,13 @@ const peutVoir = () => 'VideoDecoder' in window && 'AudioDecoder' in window && '
 const minutes = (ms) => { const n = Math.max(0, Math.floor(ms / 1000)), h = Math.floor(n / 3600), m = Math.floor(n / 60) % 60, s = String(n % 60).padStart(2, '0'); return h ? `${h}:${String(m).padStart(2, '0')}:${s}` : `${m}:${s}`; };
 
 // ==================================================================== réception : une personne, son et image
+/** Ce qui change quand la taille de l'image change, lu dans une image clé : largeur et hauteur (VP9, VP8) ou fiche de l'image (H.264). */
+function gabarit(codec, o) {
+  if (codec.startsWith('vp09')) return o[1] === 0x49 && o[2] === 0x83 && o[3] === 0x42 ? `${o[4] & 15},${o[5]},${o[6]},${o[7]},${o[8] >> 4}` : '';
+  if (codec.startsWith('vp8')) return o[3] === 0x9d && o[4] === 1 ? `${o[6]},${o[7]},${o[8]},${o[9]}` : '';
+  for (let k = 0; k + 4 < Math.min(o.length, 400); k++) if (!o[k] && !o[k + 1] && o[k + 2] === 1 && (o[k + 3] & 31) === 7) { let f = k + 4; while (f < o.length && f < k + 80 && (o[f] || o[f + 1] || o[f + 2] > 1)) f++; return o.subarray(k + 4, f).join(); }
+  return '';
+}
 class Voie {
   constructor(ctx, toile, demanderCle) { Object.assign(this, { ctx, toile, demanderCle, images: [], decal: null, avance: .16, fin: 0, coupes: 0, direct: true, min: Infinity, depuis: 0, trop: 0, niveau: 0, dernierSon: 0, codec: null, vue: 0 }); this.gain = ctx.createGain(); this.gain.connect(ctx.destination); }
   regler(x) {
@@ -13,7 +20,7 @@ class Voie {
   }
   poserImage() {
     const vd = this.vd = new VideoDecoder({ output: (i) => { if (this.vd !== vd) { i.close(); return; } this.images.push(i); if (this.images.length > (this.direct ? 24 : 60)) this.images.shift().close(); }, error: () => { if (this.vd === vd) { this.vd = null; if (this.x?.video) { this.poserImage(); this.demanderCle?.(); } } } });
-    this.attendCle = true; try { vd.configure({ codec: this.codec, optimizeForLatency: true }); } catch (e) { this.vd = null; }
+    this.attendCle = true; this.gabarit = ''; try { vd.configure({ codec: this.codec, optimizeForLatency: true }); } catch (e) { this.vd = null; }
   }
   oterImage() { const v = this.vd; this.vd = null; this.codec = null; if (v && v.state !== 'closed') v.close(); this.toile.classList.remove('la'); }
   viderImages() { this.images.forEach((i) => i.close()); this.images = []; }
@@ -21,6 +28,7 @@ class Voie {
     if (genre === SON) { if (!this.ad) this.regler(this.x || {}); if (this.ad?.state === 'configured') this.ad.decode(new EncodedAudioChunk({ type: 'key', timestamp: t * 1000, data: corps })); return; }
     if (!this.vd) return; if (this.direct && this.vd.decodeQueueSize > 14) { this.attendCle = true; this.coupes++; this.demanderCle?.(); return; }                      // appareil trop lent : on repart sur l'image clé suivante
     if (this.attendCle) { if (!cle) return; this.attendCle = false; } if (this.direct && this.ctx.currentTime - this.dernierSon > 1) this.caler(t, false);
+    if (cle) { const g = gabarit(this.codec, corps); if (g && this.gabarit && g !== this.gabarit) try { this.vd.configure({ codec: this.codec, optimizeForLatency: true }); } catch (e) { this.demanderCle?.(); return; } if (g) this.gabarit = g; }      // Safari garde l'ancienne taille si on ne le lui dit pas
     try { this.vd.decode(new EncodedVideoChunk({ type: cle ? 'key' : 'delta', timestamp: t * 1000, data: corps })); } catch (e) { this.attendCle = true; this.demanderCle?.(); }
   }
   /** Place un instant du live sur l'horloge du son. La réserve grandit après une coupure et fond quand la connexion est régulière. */
@@ -414,9 +422,9 @@ export default function lives({ el, bouton, pictogramme, demander, tenter, annon
     tuiles.forEach((t, i) => { const p = s.places[i], v = s.voies[i], vieille = !document.hidden && s.role !== i && p?.video && !p.ecran && v?.vue && performance.now() - s.ecart - v.vue > 4000; t.arret = vieille ? t.arret + 1 : 0; const oui = t.arret > 1; if (oui) t.toile.classList.remove('la'); if (t.lent.hidden === oui) { t.lent.hidden = !oui; t.lent.textContent = qualite.value === '0' ? 'Son seul' : 'Connexion lente, son seul'; } });
   }
   function battre() {
-    if (!s) return; direArrets(); const n = s.voies.reduce((t, v) => { const c = v?.coupes || 0; if (v) v.coupes = 0; return t + c; }, 0); if (s.dernier) dire({ t: 'recu', x: s.dernier, n }); chrono.textContent = minutes(performance.now() - s.ecart); const v = s.voies.find((y) => y?.vue); if (v) { scene.dataset.retard = Math.round(performance.now() - s.ecart - v.vue); scene.dataset.reserve = Math.round((v.decal === null ? 0 : v.vue / 1000 + v.decal - s.ctx.currentTime) * 1000); }
+    if (!s) return; direArrets(); const n = s.voies.reduce((t, v) => { const c = v?.coupes || 0; if (v) v.coupes = 0; return t + c; }, 0); if (s.dernier) { s.acquit = performance.now(); dire({ t: 'recu', x: s.dernier, n }); } chrono.textContent = minutes(performance.now() - s.ecart); scene.dataset.lien = Math.round(performance.now() - s.ecart - (s.dernier || 0)); const v = s.voies.find((y) => y?.vue); if (v) { scene.dataset.retard = Math.round(performance.now() - s.ecart - v.vue); scene.dataset.reserve = Math.round((v.decal === null ? 0 : v.vue / 1000 + v.decal - s.ctx.currentTime) * 1000); }
   }
-  function media(p) { const i = p[1] & 1, t = new DataView(p.buffer, p.byteOffset).getUint32(2); s.dernier = t; s.octets = (s.octets || 0) + p.length; s.voies[i]?.paquet(p[0], !!(p[1] & 128), t, p.subarray(6)); }
+  function media(p) { const i = p[1] & 1, t = new DataView(p.buffer, p.byteOffset).getUint32(2); s.dernier = Math.max(s.dernier || 0, t); if (performance.now() - (s.acquit || 0) > 1300) { s.acquit = performance.now(); dire({ t: 'recu', x: s.dernier, n: 0 }); } s.octets = (s.octets || 0) + p.length; s.voies[i]?.paquet(p[0], !!(p[1] & 128), t, p.subarray(6)); }
   function publier() { const a = s; a.em.cle = [true, true]; a.em.envoyer = (p) => { if (a.ws?.readyState === 1) a.ws.send(p); }; dire(a.em.decrire()); }
   function fini(raison) { const x = s?.x; if (!s) return; const h = s.hote; clearInterval(s.tic); if (s.ws) s.ws.onclose = null; s.em?.fermer(); s.em = null; s.voies.forEach((v) => v?.fermer()); s.voies = [null, null]; s.places = [null, null]; s.mains = []; s.parole = null; s.mode = 'fini'; tb.o = false; toutDessiner(); dit.textContent = ''; if (h && raison === 'fin') return; montrerCarte('Le live est terminé', raison === 'gestionnaire' ? 'Un gestionnaire l’a arrêté.' : raison === 'duree' ? 'Il a atteint la durée maximale de 4 heures.' : s.filme ? 'Vous pouvez le revoir pendant 24 heures.' : '', bouton('principal', 'Fermer', () => quitter()), ...(s.filme && x ? [bouton('bouton', 'Revoir', () => revoir({ ...x, fin: Date.now() }), 'i-jouer')] : [])); }
 

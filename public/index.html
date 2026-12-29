@@ -66,7 +66,7 @@
       <button class="bouton" id="ouvrir-programme" type="button" aria-haspopup="dialog" hidden><svg aria-hidden="true"><use href="#i-agenda"/></svg>Programme<span class="nouveaux" id="programme-etat" hidden></span></button>
       <button class="bouton" id="ouvrir-live" type="button" aria-haspopup="dialog" hidden><svg aria-hidden="true"><use href="#i-live"/></svg>Live<span class="nouveaux" id="live-etat" hidden></span></button>
       <button class="bouton" id="ouvrir-sondages" type="button" aria-haspopup="dialog" hidden><svg aria-hidden="true"><use href="#i-sondage"/></svg>Sondages<span class="nouveaux" id="sondages-etat" hidden></span></button>
-      <button class="bouton" id="gerer" type="button" aria-haspopup="dialog" hidden>Gérer le groupe</button>
+      <button class="bouton" id="gerer" type="button" aria-haspopup="dialog" hidden>Gérer le groupe<span class="nouveaux" id="gerer-etat" title="Mot de passe du groupe à changer" hidden><span aria-hidden="true">!</span><span class="cache">, mot de passe à changer</span></span></button>
       <button class="bouton" id="theme" type="button"><svg aria-hidden="true"><use id="theme-icone" href="#i-lune"/></svg><span id="theme-texte">Mode sombre</span></button>
       <button class="bouton" id="quitter" type="button" hidden>Se déconnecter</button>
     </div>
@@ -302,6 +302,7 @@
 
 <dialog class="fenetre feuille" id="gestion" aria-labelledby="ge-titre">
   <div class="fenetre-tete"><h2 id="ge-titre">Gérer le groupe</h2><button type="button" class="bouton" data-fermer>Fermer</button></div>
+  <div class="conseil" id="ge-faible" role="note" hidden><p><b>Le mot de passe du groupe est facile à deviner.</b> Un inconnu pourrait lire vos contacts. Les personnes déjà inscrites gardent leur accès.</p><button class="bouton" type="button" id="ge-changer">Le changer</button></div>
   <section><h3>Modifier ou effacer une fiche</h3><p>Fermez cette fenêtre, puis choisissez «&nbsp;Modifier&nbsp;» à côté de la personne.</p></section>
   <section><h3>Gestionnaires</h3><p>Ils peuvent modifier toutes les fiches, changer le mot de passe du groupe et nommer d’autres gestionnaires.</p>
     <ul class="nommes" id="ge-nommes"></ul>

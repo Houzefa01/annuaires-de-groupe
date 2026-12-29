@@ -1,7 +1,7 @@
 'use strict';
 const { test, before, after } = require('node:test');
 const assert = require('node:assert'), http = require('node:http'), fs = require('node:fs'), os = require('node:os'), path = require('node:path'), zlib = require('node:zlib');
-const { creer, telephone, afficherTelephone, verifier, refuserCode, mdpFaible, slugDe } = require('../serveur');
+const { creer, telephone, afficherTelephone, verifier, refuserCode, mdpFaible, mdpPrevisible, slugDe } = require('../serveur');
 const dossier = fs.mkdtempSync(path.join(os.tmpdir(), 'annuaire-'));
 // de fausses vidéos : 5000 octets connus d'avance
 const tutoriels = path.join(dossier, 'tutoriels'), OCTETS = Buffer.from(Array.from({ length: 5000 }, (_, i) => i % 251)); fs.mkdirSync(tutoriels); fs.writeFileSync(path.join(tutoriels, 'essai.mp4'), OCTETS); fs.writeFileSync(path.join(tutoriels, 'essai.webp'), OCTETS.subarray(0, 90));
@@ -46,16 +46,16 @@ test('fiche : erreurs claires, plusieurs valeurs, balises refusées', () => {
 test('mots de passe et codes trop faibles refusés, noms de groupe lisibles dans l’adresse', () => {
   const f = verifier(F(1)).f; for (const c of ['', 'abc', '123456', '000000', 'azerty', '0340000001', 'essai1@exemple.mg']) assert.ok(refuserCode(c, f), c);
   assert.equal(refuserCode('mangue42', f), null);
-  for (const m of ['', 'court', '12345678', 'aaaaaaaa', 'password1', 'a-b-c-d', 'CLB2026X']) assert.ok(mdpFaible(m, ['clb2026x']), m);
-  for (const m of ['Classe_Verte_2026', 'école du soir 7', 'K7QH-MNPA-RSTW']) assert.equal(mdpFaible(m, ['CLB2026']), null, m);
+  for (const m of ['', 'court', '12345678', 'aaaaaaaa', 'password1', 'a-b-c-d', 'Chorale2026X']) assert.ok(mdpFaible(m, ['chorale2026x']), m);
+  for (const m of ['Classe_Verte_2026', 'école du soir 7', 'K7QH-MNPA-RSTW']) assert.equal(mdpFaible(m, ['Chorale2026']), null, m);
   assert.equal(slugDe('Équipe de Foot  « A » !'), 'equipe-de-foot-a'); assert.match(slugDe('日本語'), /^groupe-[a-z0-9]{5}$/);
 });
 test('tout le monde peut créer un groupe ; nom unique ; erreurs par champ', async () => {
   const a = appareil(); assert.deepEqual(Object.keys((await a('POST', '/api/groupes/verifier', {})).d.erreurs), ['nom', 'motdepasse', 'gestion']);
   assert.ok((await a('POST', '/api/groupes/verifier', { nom: 'Classe 5', motdepasse: MDP, gestion: MDP })).d.erreurs.gestion);
-  const { slug, g } = await groupe('MSI 2026'); assert.equal(slug, 'msi-2026'); const e = (await g('GET', `/api/g/${slug}/etat`)).d; assert.equal(e.admin, true); assert.deepEqual(e.contacts, []);
-  assert.match((await a('POST', '/api/groupes', { nom: 'msi-2026', motdepasse: MDP, gestion: GEST })).d.erreurs.nom, /porte déjà ce nom/);
-  assert.deepEqual((await g('GET', '/api/accueil')).d.groupes.map((x) => [x.nom, x.gestion]), [['MSI 2026', true]]); assert.deepEqual((await a('GET', '/api/accueil')).d.groupes, []);
+  const { slug, g } = await groupe('Chorale 2026'); assert.equal(slug, 'chorale-2026'); const e = (await g('GET', `/api/g/${slug}/etat`)).d; assert.equal(e.admin, true); assert.deepEqual(e.contacts, []);
+  assert.match((await a('POST', '/api/groupes', { nom: 'chorale-2026', motdepasse: MDP, gestion: GEST })).d.erreurs.nom, /porte déjà ce nom/);
+  assert.deepEqual((await g('GET', '/api/accueil')).d.groupes.map((x) => [x.nom, x.gestion]), [['Chorale 2026', true]]); assert.deepEqual((await a('GET', '/api/accueil')).d.groupes, []);
 });
 test('connexion : nom et mot de passe souples, même réponse si le groupe n’existe pas', async () => {
   const { slug, U } = await groupe('Équipe Rouge');
@@ -162,7 +162,7 @@ test('page servie avec son contenu : rien sans connexion, textes neutralisés', 
 });
 test('jamais en clair : http renvoie vers https, une connexion en http est refusée', () => new Promise((ok, non) => {
   const demander = (method, path, host, suite) => http.request({ port: srv.address().port, host: '127.0.0.1', method, path, headers: { host, 'x-forwarded-proto': 'http', 'content-type': 'application/json', origin: `http://${host}` } }, (r) => { r.resume(); suite(r); }).on('error', non).end(method === 'GET' ? undefined : '{}');
-  demander('GET', '/g/msi2026?a=1', 'duel.enset.work', (r) => { try { assert.equal(r.statusCode, 301); assert.equal(r.headers.location, 'https://duel.enset.work/g/msi2026?a=1'); } catch (e) { return non(e); }
+  demander('GET', '/g/chorale2026?a=1', 'duel.enset.work', (r) => { try { assert.equal(r.statusCode, 301); assert.equal(r.headers.location, 'https://duel.enset.work/g/chorale2026?a=1'); } catch (e) { return non(e); }
     demander('POST', '/api/entrer', 'duel.enset.work', (r2) => { try { assert.equal(r2.statusCode, 403); } catch (e) { return non(e); } demander('GET', '/', 'pirate.example', (r3) => { try { assert.equal(r3.statusCode, 403); ok(); } catch (e) { non(e); } }); }); });
 }));
 test('créations limitées par adresse internet', async () => {
@@ -409,6 +409,25 @@ test('vidéos : envoyées réduites, lues sur place par morceaux, rangées à pa
   const v = await b('GET', `${P}/${x.id}`); assert.equal(v.s, 200); assert.equal(v.h.get('content-type'), 'video/mp4'); assert.match(v.h.get('content-disposition'), /^inline/); assert.equal(v.h.get('content-security-policy'), "default-src 'none'; sandbox"); const m = await b('GET', `${P}/${x.id}`, undefined, { Range: 'bytes=0-9' }); assert.equal(m.s, 206); assert.equal(m.h.get('content-range'), `bytes 0-9/${film.length}`); assert.equal((await b('GET', `${P}/${x.id}/mini`)).h.get('content-type'), 'image/webp'); assert.match((await b('GET', `${P}/${x.id}?telecharger`)).h.get('content-disposition'), /^attachment/);
   assert.ok((await dehors('GET', `${P}/${x.id}`)).s >= 401); assert.equal((await B.g('GET', `${B.U}/pieces/${x.id}`)).s, 404); await a('POST', `${P}?${new URLSearchParams({ genre: 'fichier', nom: 'cours.pdf' })}`, Buffer.from('%PDF-1.4 essai')); const L = (await b('GET', `${P}?genre=video`)).d; assert.equal(L.pieces.length, 1); assert.deepEqual(L.combien, { fichier: 1, video: 1 }); assert.equal((await b('GET', `${P}?genre=fichier`)).d.pieces[0].piece.nom, 'cours.pdf');
   for (const c of [Buffer.from('<html><script>alert(1)</script>'), Buffer.from('MZ' + 'a'.repeat(90)), mini]) assert.equal((await poser(a, c, {})).s, 422); app.debloquer(); assert.equal((await poser(a, Buffer.concat([film, Buffer.alloc(25 * 1048576)]), {})).s, 413); assert.equal((await poser(b, film, {})).s, 403); await a('DELETE', `${G.U}/messages/${r.d.id}`); assert.equal((await a('GET', `${P}/${x.id}`)).s, 404);
+});
+test('mot de passe facile à deviner : refusé à la création, signalé aux seuls gestionnaires, oublié une fois changé', async () => {
+  for (const [m, n] of [['Chorale2026M2', 'Chorale2026'], ['chorale-2026-2027', 'Chorale2026'], ['Promo Chorale 2026', 'Chorale2026'], ['clubphoto123', 'Club Photo'], ['Bonjour2026', 'Chorale'], ['Photo Club 99', 'Club Photo']]) { assert.ok(mdpPrevisible(m, [n]), m); assert.ok(mdpFaible(m, [n]), m); }
+  for (const [m, n] of [['Classe_Verte_2026', 'Chorale2026'], ['Soleil-Bleu-24', 'Club Photo'], ['K7QH-MNPA-RSTW', 'Chorale2026'], ['Riviere-Verte-8', 'Équipe de foot'], ['83947261', 'Chorale']]) assert.equal(mdpPrevisible(m, [n]), false, m);
+  const G = await groupe(), a = await G.membre(), { slug } = (await a('GET', `${G.U}/etat`)).d.groupe, g = app.db.prepare('SELECT id, nom FROM groupes WHERE slug=?').get(slug), facile = `${g.nom} 2026`; assert.ok(!('motFaible' in (await G.g('GET', `${G.U}/etat`)).d));
+  const avant = app.db.prepare('SELECT mot FROM groupes WHERE id=?').get(g.id).mot; await app.poserMot(g.id, facile); const n = appareil(); assert.equal((await n('POST', '/api/entrer', { groupe: g.nom, motdepasse: facile })).s, 200); assert.notEqual(avant, app.db.prepare('SELECT mot FROM groupes WHERE id=?').get(g.id).mot);
+  assert.equal((await G.g('GET', `${G.U}/etat`)).d.motFaible, true); assert.ok(!('motFaible' in (await n('GET', `${G.U}/etat`)).d)); assert.ok(!JSON.stringify(app.db.prepare('SELECT * FROM reglages').all()).toLowerCase().includes('2026'));
+  assert.equal((await G.g('PUT', `${G.U}/reglages`, { nom: g.nom, detail: '', motdepasse: `${g.nom} 2027` })).s, 422); const r = await G.g('PUT', `${G.U}/reglages`, { nom: g.nom, detail: '', motdepasse: 'Tortue-Orange-58' }); assert.equal(r.s, 200); assert.ok(!('motFaible' in r.d));
+});
+test('contrôle au démarrage : un ancien mot de passe évident est signalé, une seule fois', async () => {
+  const G = await groupe(), { slug } = (await G.g('GET', `${G.U}/etat`)).d.groupe, g = app.db.prepare('SELECT id, nom FROM groupes WHERE slug=?').get(slug); await app.poserMot(g.id, `${g.nom}${new Date().getFullYear()}`); app.db.prepare("DELETE FROM reglages WHERE cle LIKE 'faible:%' AND cle<>?").run(`faible:${g.id}`);
+  for (const x of app.db.prepare('SELECT id FROM groupes WHERE id<>?').all(g.id)) app.db.prepare('INSERT OR REPLACE INTO reglages VALUES (?,?)').run(`faible:${x.id}`, app.sceau(app.db.prepare('SELECT * FROM groupes WHERE id=?').get(x.id)));
+  assert.deepEqual(await app.auditer(), [slug]); assert.equal((await G.g('GET', `${G.U}/etat`)).d.motFaible, true); assert.deepEqual(await app.auditer(), []);
+  await app.poserMot(g.id, 'Tortue-Orange-58'); assert.ok(!('motFaible' in (await G.g('GET', `${G.U}/etat`)).d)); assert.deepEqual(await app.auditer(), []); assert.match(app.reg(`faible:${g.id}`), /^ok /);
+});
+test('sauvegarde des fichiers : copiés sans place en plus, gardés 30 jours après leur effacement', async () => {
+  const G = await groupe(), a = await G.membre(); await a('POST', `${G.U}/fiche`, F(92)); const r = await a('POST', `${G.U}/pieces?${new URLSearchParams({ genre: 'fichier', nom: 'cours.pdf' })}`, Buffer.from('%PDF-1.4 sauvegarde')); assert.equal(r.s, 201); const id = r.d.piece.id, g = String(app.db.prepare('SELECT groupe FROM pieces WHERE id=?').get(id).groupe), ici = path.join(dossier, 'pieces', g, id), la = path.join(dossier, 'sauvegardes', 'fichiers', g, id);
+  app.sauvegarder(); assert.equal(fs.statSync(ici).ino, fs.statSync(la).ino); await a('DELETE', `${G.U}/messages/${r.d.id}`); app.sauvegarder(); for (let i = 0; i < 40 && fs.existsSync(ici); i++) await new Promise((ok) => setTimeout(ok, 25)); assert.ok(!fs.existsSync(ici)); assert.equal(fs.readFileSync(la, 'utf8'), '%PDF-1.4 sauvegarde');
+  const vrai = Date.now; Date.now = () => vrai() + 31 * 86400000; try { app.sauvegarderFichiers(path.join(dossier, 'sauvegardes', 'fichiers')); } finally { Date.now = vrai; } assert.ok(!fs.existsSync(la)); assert.equal((await a('GET', `${G.U}/pieces/${id}`)).s, 404);
 });
 test('sondages et votes : demande, accord, réponse ou ignorer, clôture ; résultat selon les droits', async () => {
   const G = await groupe(), B = await groupe(), a = await G.membre(), b = await G.membre(), c = await G.membre(), lecteur = await G.membre(), dehors = appareil(), S = `${G.U}/sondages`; let i = 75; for (const q of [a, b, c, G.g]) await q('POST', `${G.U}/fiche`, F(i++));

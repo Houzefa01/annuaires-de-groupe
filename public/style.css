@@ -109,6 +109,7 @@ fieldset{border:none;min-width:0}
 .valeur+.valeur{margin-top:8px}
 .erreur{color:var(--rouge);font-size:14.5px;line-height:1.4}
 .erreur:not(:empty){margin-top:6px}
+.conseil{display:flex;align-items:center;gap:12px 16px;flex-wrap:wrap;margin:0 0 18px;padding:14px 16px;border:1px solid var(--braise);border-radius:12px;background:var(--surface-2)} .conseil[hidden]{display:none} .conseil p{flex:1 1 240px;margin:0;line-height:1.45}
 .aide{color:var(--texte-3);font-size:14.5px;line-height:1.45;margin-top:6px}
 details summary{cursor:pointer;font-size:14.5px;font-weight:600;color:var(--braise-texte);width:fit-content;padding:11px 6px;border-radius:8px}
 details[open] summary{margin-bottom:6px}

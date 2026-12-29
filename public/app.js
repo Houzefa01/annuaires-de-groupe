@@ -177,7 +177,7 @@
     const moi = e.acces && e.contacts.find((c) => c.id === e.moi), vide = e.acces && !e.contacts.length;
     $('patience').hidden = true; $('connexion').hidden = e.acces; $('invite').hidden = !e.acces || !!moi || !!e.site; $('mafiche').hidden = !moi; $('accueil').hidden = true;
     document.querySelector('.tete-in').classList.toggle('ferme', !e.acces || vide); document.querySelector('.tete-in').classList.toggle('seul', !!e.site && !moi); $('zone-recherche').hidden = !e.acces || vide;
-    $('corps').hidden = !e.acces; $('gerer').hidden = !e.admin && !e.nomme; $('quitter').hidden = $('ouvrir-live').hidden = $('ouvrir-sondages').hidden = $('ouvrir-programme').hidden = !e.acces; $('vers-accueil').hidden = false;
+    $('corps').hidden = !e.acces; $('gerer').hidden = !e.admin && !e.nomme; $('gerer-etat').hidden = $('ge-faible').hidden = !e.motFaible; $('quitter').hidden = $('ouvrir-live').hidden = $('ouvrir-sondages').hidden = $('ouvrir-programme').hidden = !e.acces; $('vers-accueil').hidden = false;
     if (e.site) { $('vers-accueil').href = '/admin'; $('vers-accueil').textContent = 'Administration'; $('quitter').hidden = true; }
     if (e.acces) {
       $('titre').textContent = e.groupe.nom;
@@ -346,7 +346,7 @@
   let ensuite = () => {};
   /** Fait l'action tout de suite, ou après le code personnel si le rôle de gestionnaire n'est pas encore ouvert sur cet appareil. */
   function enGestion(faire) { if (etat.admin) { faire(); return; } ensuite = faire; champsActiver(); $('ac-form').reset(); montrerErreurs($('ac-form')); $('activer').showModal(); $('ac-code').focus(); }
-  $('gerer').addEventListener('click', () => enGestion(ouvrirGestion));
+  $('gerer').addEventListener('click', () => enGestion(ouvrirGestion)); $('ge-changer').addEventListener('click', () => { $('ge-reglages').closest('details').open = true; $('ge-mdp').focus(); $('ge-mdp').scrollIntoView({ block: 'center' }); });
   function ouvrirGestion() { viderGestion(); montrerNommes(); $('gestion').querySelectorAll('details').forEach((d) => { d.open = false; }); $('gestion').showModal(); $('gestion').scrollTop = 0; }
   $('ge-inviter').addEventListener('click', () => copier(texteInvitation(etat.groupe, etat.invitation), 'Invitation copiée. Collez-la dans votre groupe.'));
   envoi($('ge-reglages'), async () => {

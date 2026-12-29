@@ -82,6 +82,13 @@ const cleNom = (t) => sansAccent(t).replace(/[^\p{L}\p{N}]/gu, '');             
 const slugDe = (t) => sansAccent(t).replace(/[^a-z0-9]+/g, '-').slice(0, 40).replace(/^-+|-+$/g, '') || `groupe-${tirer(5).toLowerCase()}`;
 // Mot de passe de groupe : majuscules, espaces, tirets et points ne comptent pas (plus simple au téléphone)
 const lisserMdp = (c) => String(c ?? '').normalize('NFKC').toLowerCase().replace(/[\s_.-]/g, '');
+/** Ce qu'un inconnu essaierait en premier : le nom du groupe, une année, un mot courant. Une fois ces morceaux ôtés, il doit rester au moins 4 signes. */
+const COURANTS = 'motdepasse password azerty qwerty bonjour bienvenue secret groupe classe promotion promo annuaire master licence ecole universite equipe club famille contacts admin gestion'.split(' ');
+function mdpPrevisible(c, autres = []) {
+  const mots = [...COURANTS, ...autres.filter(Boolean).flatMap((a) => sansAccent(a).split(/[^a-z]+/).filter((x) => x.length > 2).concat(cleNom(a)))].sort((a, b) => b.length - a.length);
+  let n = cleNom(c); for (const x of mots) if (x) n = n.replaceAll(x, ' ');
+  return n.replace(/(?:19|20)\d\d/g, ' ').replace(/0?123\d*/g, ' ').replace(/(.)\1{2,}/g, ' ').replace(/ /g, '').length < 4;
+}
 function mdpFaible(c, autres = []) {
   const n = lisserMdp(c);
   if (!n) return 'Écrivez un mot de passe.';
@@ -89,6 +96,7 @@ function mdpFaible(c, autres = []) {
   if (n.length < 8) return 'Il faut au moins 8 lettres ou chiffres.';
   if (new Set(n).size < 4 || '012345678901234567890'.includes(n) || '9876543210987654321'.includes(n) || /^(azertyui|qwertyui|motdepasse|password)/.test(n)) return 'Ce mot de passe est trop facile à deviner.';
   if (autres.some((a) => a && lisserMdp(a) === n)) return 'Choisissez un mot de passe différent.';
+  if (mdpPrevisible(c, autres)) return 'Trop facile à deviner : ajoutez un mot sans rapport avec le groupe.';
   return null;
 }
 function verifierGroupe(corps) {
@@ -511,13 +519,25 @@ function creer({ dossier, essai = false, tutoriels = TUTORIELS }) {
     const l = Object.keys(carnet).map((id) => db.prepare('SELECT * FROM groupes WHERE id=?').get(Number(id))).filter(Boolean).map((g) => ({ g, q: qui(g, carnet) })).filter((x) => x.q.acces);
     return { groupes: l.map(({ g, q }) => ({ slug: g.slug, nom: g.nom, detail: g.detail, personnes: combien(g), gestion: q.admin, inscrit: !!q.fiche })).sort((a, b) => collator.compare(a.nom, b.nom)) };
   }
+  const sceau = (g) => crypto.createHash('sha256').update(`faible ${g.mot}`).digest('hex').slice(0, 16);     // change avec le mot de passe : l'avertissement s'en va tout seul
+  /** Au démarrage, le site essaie sur ses groupes ce qu'un inconnu tenterait d'abord. Une fois par mot de passe ; rien d'autre que « facile ou non » n'est écrit. */
+  async function auditer() {
+    const an = new Date().getFullYear(), fins = ['', ...[-1, 0, 1, 2].map((x) => an + x), `${an - 1}${an}`, `${an}${an + 1}`, '1', '01', '12', '123', '1234', '12345', '123456'], vus = [];
+    for (const g of db.prepare('SELECT * FROM groupes').all()) {
+      const v = reg(`faible:${g.id}`); if (v === sceau(g) || v === `ok ${sceau(g)}`) continue;
+      const mots = g.nom.split(/\s+/), noms = [...new Set([g.nom, g.nom.replace(/\d+/g, ''), sansAccent(g.nom), mots[0], mots.at(-1)].map(lisserMdp).filter((x) => x.length > 1))], essais = [...new Set(noms.flatMap((x) => fins.map((y) => x + y)).filter((x) => x.length > 3))].slice(0, 60);
+      let trouve = false; for (const x of essais) if (await bonCode(x, g.mot)) { trouve = true; break; }
+      const encore = db.prepare('SELECT * FROM groupes WHERE id=?').get(g.id); if (encore?.mot === g.mot) poserReg.run(`faible:${g.id}`, trouve ? sceau(g) : `ok ${sceau(g)}`); if (trouve) vus.push(g.slug);
+    }
+    return vus;
+  }
   function etat(g, q) {
     if (!q.acces) return { acces: false };
-    return { acces: true, groupe: { slug: g.slug, nom: g.nom, detail: g.detail }, admin: q.admin, ...(q.site ? { site: true } : {}), ...(q.createur ? { createur: true } : {}), ...(q.nomme ? { nomme: true } : {}),
+    return { acces: true, groupe: { slug: g.slug, nom: g.nom, detail: g.detail }, admin: q.admin, ...(q.site ? { site: true } : {}), ...(q.createur ? { createur: true } : {}), ...(q.nomme ? { nomme: true } : {}), ...((q.admin || q.nomme) && reg(`faible:${g.id}`) === sceau(g) ? { motFaible: true } : {}),
       moi: q.fiche?.id ?? null, ...(q.fiche && autresFiches(q.fiche).length ? { ailleurs: autresFiches(q.fiche).length } : {}), ...(!q.fiche && q.ailleurs ? { reprise: q.ailleurs } : {}), contacts: toutes(g, q), infos: infos(g), evenements: evenements(g), lives: lives.liste(g, q), sondages: sondages.liste(g, q), invitation: cleInvitation(g) };
   }
   function nouvelleErreurNom(g, id = 0) { const x = parNom.get(cleNom(g.nom)); return x && x.id !== id ? 'Un groupe porte déjà ce nom. Ajoutez une précision, par exemple l’année.' : null; }
-  function supprimerGroupe(g) { db.prepare('DELETE FROM groupes WHERE id=?').run(g.id); fs.rm(path.join(PIECES, String(g.id)), { recursive: true, force: true }, () => {}); }
+  function supprimerGroupe(g) { db.prepare('DELETE FROM groupes WHERE id=?').run(g.id); db.prepare('DELETE FROM reglages WHERE cle=?').run(`faible:${g.id}`); fs.rm(path.join(PIECES, String(g.id)), { recursive: true, force: true }, () => {}); }
   /** Vérifie le code personnel d'une fiche, avec blocage après plusieurs erreurs. */
   async function exigerCode(p, code, ip, champ) {
     const k = `${ip}|${p?.id ?? '-'}`, tous = `f${p?.id ?? '-'}`;
@@ -567,6 +587,7 @@ function creer({ dossier, essai = false, tutoriels = TUTORIELS }) {
       const n = net(corps.groupe, 80), ancien = corps.groupe === undefined, g = ancien ? principal() : n ? parSlug.get(n.toLowerCase()) || parNom.get(cleNom(n)) : null;     // sans nom : premiers liens envoyés
       if (!ancien && !n) throw new Refus(422, '', { erreurs: { groupe: 'Écrivez le nom du groupe.', ...(lisserMdp(corps.motdepasse) || corps.invitation ? {} : { motdepasse: 'Écrivez le mot de passe.' }) } });
       const r = await verifierEntree(g, corps.motdepasse, corps.invitation), c = avecRole(carnet, g, r === 'm' && qui(g, carnet).admin ? 'a' : r);
+      if (r === 'm' && !corps.invitation) { const v = mdpPrevisible(corps.motdepasse, [g.nom]) ? sceau(g) : `ok ${sceau(g)}`; if (reg(`faible:${g.id}`) !== v) poserReg.run(`faible:${g.id}`, v); }     // seul moment où le site voit ce mot de passe : il ne garde que « facile ou non »
       return json({ slug: g.slug, etat: etat(g, voirGroupe(g, c, estSite(req))) }, 200, { 'Set-Cookie': poserCarnet(c) });
     }
     if (m === 'POST' && (p === '/api/groupes' || p === '/api/groupes/verifier')) {
@@ -939,19 +960,26 @@ function creer({ dossier, essai = false, tutoriels = TUTORIELS }) {
     }
   }
 
+  /** Fichiers envoyés : un second nom sur le même disque, sans place en plus. Un fichier effacé du site y reste 30 jours, comme les copies de la base. */
+  function sauvegarderFichiers(vers) {
+    const lire = (d) => { try { return fs.readdirSync(d, { withFileTypes: true }); } catch { return []; } };
+    for (const g of lire(PIECES).filter((x) => x.isDirectory())) for (const f of lire(path.join(PIECES, g.name)).filter((x) => x.isFile() && !x.name.endsWith('.tmp'))) { const a = path.join(PIECES, g.name, f.name), b = path.join(vers, g.name, f.name); if (fs.existsSync(b)) continue; fs.mkdirSync(path.dirname(b), { recursive: true, mode: 0o700 }); try { fs.linkSync(a, b); } catch (e) { process.stderr.write(`[sauvegarde] ${e.code}\n`); } }
+    for (const g of lire(vers).filter((x) => x.isDirectory())) for (const f of lire(path.join(vers, g.name))) { const b = path.join(vers, g.name, f.name), i = fs.statSync(b); if (i.nlink === 1 && Date.now() - i.ctimeMs > 30 * JOUR) fs.rmSync(b); }
+  }
   function sauvegarder() {                       // une copie par jour, 30 jours
     const d = path.join(dossier, 'sauvegardes'); fs.mkdirSync(d, { recursive: true, mode: 0o700 });
     const f = path.join(d, `annuaire-${new Date().toISOString().slice(0, 10)}.db`);
     fs.rmSync(f, { force: true }); db.prepare('VACUUM INTO ?').run(f);
     for (const n of fs.readdirSync(d).filter((x) => /^annuaire-[\d-]+\.db$/.test(x)).sort().slice(0, -30)) fs.rmSync(path.join(d, n));
+    sauvegarderFichiers(path.join(d, 'fichiers'));
     // un groupe resté sans aucune fiche pendant 30 jours est effacé (jamais le premier)
     db.prepare('DELETE FROM groupes WHERE cree<? AND id<>? AND NOT EXISTS (SELECT 1 FROM fiches WHERE groupe=groupes.id) AND NOT EXISTS (SELECT 1 FROM messages WHERE groupe=groupes.id)').run(Date.now() - 30 * JOUR, Number(reg('principal') || 0));
     return f;
   }
-  return { lives, sondages, monter: lives.monter, fermer: () => { lives.fermer(); sondages.fermer(); ecrireVus(); arret = true; for (const l of liaisons) l.res.end(); }, ecrireVus, debloquer: () => { for (const l of [vite, beaucoup, parHeure, reagir]) l.vider(); lives.debloquer(); sondages.debloquer(); }, liaisons, poserSite: async (nom, mdp) => { const e = await empreinte(mdp); db.prepare('INSERT INTO admins (identifiant,mot,cree) VALUES (?,?,?) ON CONFLICT(identifiant) DO UPDATE SET mot=excluded.mot').run(nom.toLowerCase(), e, Date.now()); }, repondre, db, reg, sauvegarder, principal, nouveauCode, poserGestion: async (g, c) => db.prepare('UPDATE groupes SET gestion=? WHERE id=?').run(await empreinte(lisserMdp(c)), g.id), choisirPrincipal: (slug) => poserReg.run('principal', String(parSlug.get(slug).id)) };
+  return { lives, sondages, monter: lives.monter, fermer: () => { lives.fermer(); sondages.fermer(); ecrireVus(); arret = true; for (const l of liaisons) l.res.end(); }, ecrireVus, debloquer: () => { for (const l of [vite, beaucoup, parHeure, reagir]) l.vider(); lives.debloquer(); sondages.debloquer(); }, liaisons, poserSite: async (nom, mdp) => { const e = await empreinte(mdp); db.prepare('INSERT INTO admins (identifiant,mot,cree) VALUES (?,?,?) ON CONFLICT(identifiant) DO UPDATE SET mot=excluded.mot').run(nom.toLowerCase(), e, Date.now()); }, repondre, db, reg, sceau, auditer, sauvegarder, sauvegarderFichiers, poserMot: async (id, m) => db.prepare('UPDATE groupes SET mot=? WHERE id=?').run(await empreinte(lisserMdp(m)), id), principal, nouveauCode, poserGestion: async (g, c) => db.prepare('UPDATE groupes SET gestion=? WHERE id=?').run(await empreinte(lisserMdp(c)), g.id), choisirPrincipal: (slug) => poserReg.run('principal', String(parSlug.get(slug).id)) };
 }
 
-module.exports = { creer, telephone, afficherTelephone, verifier, refuserCode, mdpFaible, verifierGroupe, slugDe };
+module.exports = { creer, telephone, afficherTelephone, verifier, refuserCode, mdpFaible, mdpPrevisible, verifierGroupe, slugDe };
 
 if (require.main === module) {
   const app = creer({ dossier: process.env.STATE_DIRECTORY || path.join(__dirname, 'donnees'), essai: process.env.ESSAI === '1' });
@@ -970,7 +998,7 @@ if (require.main === module) {
   const port = Number(process.env.PORT || 80);
   for (const h of ['127.0.0.1', '::1']) http.createServer({ requestTimeout: 900000, headersTimeout: 10000, keepAliveTimeout: 125000 }, app.repondre).on('upgrade', app.monter).listen(port, h);
   const copie = () => { try { app.sauvegarder(); } catch (e) { process.stderr.write(`[sauvegarde] ${e.message}\n`); } };
-  copie(); setInterval(copie, JOUR / 4);
+  copie(); setInterval(copie, JOUR / 4); setTimeout(() => app.auditer().catch((e) => process.stderr.write(`[audit] ${e.message}\n`)), 20000).unref();
   process.on('SIGTERM', () => { app.fermer(); process.exit(0); });
   console.log(`annuaires de groupe : port ${port}`);
 }

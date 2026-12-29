@@ -40,6 +40,9 @@ ses numéros et ses e-mails. **En ligne : [duel.enset.work](https://duel.enset.w
 - **Aucune dépendance** : Node.js 24 (`node:http`, `node:sqlite`), une page en HTML, CSS et JavaScript simples.
 - **Sécurité** : mots de passe et codes en empreintes scrypt, essais limités, cookies signés `HttpOnly`, CSP stricte sans
   `unsafe-inline`, Trusted Types, réponses identiques qu'un groupe existe ou non, passage forcé en HTTPS, service systemd isolé.
+- **Mots de passe de groupe** : ceux qu'on devine facilement (nom du groupe, année, mot courant) sont refusés ; pour un ancien
+  groupe, un avis s'affiche chez ses gestionnaires seulement.
+- **Copies** : base et fichiers envoyés, chaque jour ; un fichier effacé y reste 30 jours.
 - **Légèreté** : aucune bibliothèque, photos réduites dans le navigateur avant l'envoi (1440 px, puis 420 px pour l'aperçu).
 - **Vidéo sans service extérieur** : lecture et écriture du format MP4 en JavaScript, recompression H.264 par WebCodecs, et copie
   sans perte quand la vidéo est déjà légère.
